@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { cache } from "react";
 import matter from "gray-matter";
 
 export type PostMeta = {
@@ -9,6 +10,8 @@ export type PostMeta = {
   date: string;
   tags: string[];
 };
+
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const POSTS_DIR = path.join(process.cwd(), "content/posts");
 
@@ -36,15 +39,22 @@ export async function getAllPosts(): Promise<PostMeta[]> {
   );
 }
 
-export async function getPostMeta(slug: string): Promise<PostMeta | null> {
-  try {
-    const raw = await fs.readFile(
-      path.join(POSTS_DIR, `${slug}.mdx`),
-      "utf8",
-    );
-    const { data } = matter(raw);
-    return { slug, ...(data as Omit<PostMeta, "slug">) };
-  } catch {
-    return null;
-  }
+export const getPostMeta = cache(
+  async (slug: string): Promise<PostMeta | null> => {
+    if (!SLUG_RE.test(slug)) return null;
+    try {
+      const raw = await fs.readFile(
+        path.join(POSTS_DIR, `${slug}.mdx`),
+        "utf8",
+      );
+      const { data } = matter(raw);
+      return { slug, ...(data as Omit<PostMeta, "slug">) };
+    } catch {
+      return null;
+    }
+  },
+);
+
+export function estimateReadingTime(wordCount: number): number {
+  return Math.max(1, Math.ceil(wordCount / 200));
 }

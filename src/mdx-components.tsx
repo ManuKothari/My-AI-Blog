@@ -1,9 +1,8 @@
 import type { MDXComponents } from "mdx/types";
 import Link from "next/link";
 
-export function useMDXComponents(components: MDXComponents): MDXComponents {
+export function useMDXComponents(): MDXComponents {
   return {
-    ...components,
     a: ({ href = "", children, ...rest }) => {
       if (href.startsWith("/") || href.startsWith("#")) {
         return (

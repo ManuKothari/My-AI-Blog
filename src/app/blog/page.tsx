@@ -13,7 +13,7 @@ export default async function BlogIndex() {
   return (
     <main className="max-w-5xl mx-auto px-6 py-12">
       <header className="mb-12 border-b pb-8">
-        <Link href="/" className="text-sm text-blue-600">
+        <Link href="/" className="text-sm text-blue-600 dark:text-blue-400">
           &larr; Home
         </Link>
         <h1 className="text-4xl font-bold mt-4">Blog</h1>
@@ -27,7 +27,7 @@ export default async function BlogIndex() {
             key={post.slug}
             className="border p-6 rounded-xl shadow-sm hover:shadow-md transition-shadow"
           >
-            <time className="text-sm text-zinc-500">
+            <time dateTime={post.date} className="text-sm text-zinc-500">
               {new Date(post.date).toLocaleDateString("en-US", {
                 year: "numeric",
                 month: "long",
@@ -37,7 +37,7 @@ export default async function BlogIndex() {
             <h2 className="text-2xl font-bold mt-2 mb-2">
               <Link
                 href={`/blog/${post.slug}`}
-                className="hover:text-blue-600 transition-colors"
+                className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
               >
                 {post.title}
               </Link>

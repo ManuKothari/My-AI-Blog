@@ -43,6 +43,7 @@ export default async function PostPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) notFound();
   const meta = await getPostMeta(slug);
   if (!meta) notFound();
 
@@ -52,13 +53,13 @@ export default async function PostPage({
 
   return (
     <main className="max-w-5xl mx-auto px-6 py-12">
-      <Link href="/blog" className="text-sm text-blue-600">
+      <Link href="/blog" className="text-sm text-blue-600 dark:text-blue-400">
         &larr; All articles
       </Link>
       <header className="mt-6 mb-10 border-b pb-8">
         <h1 className="text-4xl font-bold leading-tight">{meta.title}</h1>
         <div className="flex items-center gap-3 mt-4 text-sm text-zinc-500">
-          <time>
+          <time dateTime={meta.date}>
             {new Date(meta.date).toLocaleDateString("en-US", {
               year: "numeric",
               month: "long",
