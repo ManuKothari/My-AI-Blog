@@ -12,12 +12,15 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@ai-sdk/google": "^3.0.75",
+    "@ai-sdk/react": "^3.0.187",
     "@mdx-js/loader": "^3.1.1",
     "@mdx-js/react": "^3.1.1",
     "@next/mdx": "^16.2.4",
     "@tailwindcss/typography": "^0.5.19",
     "@types/mdx": "^2.0.13",
     "@vercel/analytics": "^2.0.1",
+    "ai": "^6.0.185",
     "gray-matter": "^4.0.3",
     "katex": "^0.16.47",
     "next": "16.2.4",
