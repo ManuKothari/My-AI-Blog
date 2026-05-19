@@ -29,8 +29,8 @@ export async function GET() {
       (p) => `
     <item>
       <title>${escapeXml(p.title)}</title>
-      <link>${SITE_URL}/blog/${p.slug}</link>
-      <guid isPermaLink="true">${SITE_URL}/blog/${p.slug}</guid>
+      <link>${SITE_URL}/blog/${escapeXml(p.slug)}</link>
+      <guid isPermaLink="true">${SITE_URL}/blog/${escapeXml(p.slug)}</guid>
       <pubDate>${new Date(p.date).toUTCString()}</pubDate>
       <description>${escapeXml(p.description)}</description>
     </item>`,
