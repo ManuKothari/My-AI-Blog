@@ -61,6 +61,7 @@ export default async function Home() {
                     day: "numeric",
                   })}
                 </time>
+                <span>&middot; {post.readingTime} min read</span>
               </div>
               <h3 className="text-xl font-bold mt-2 mb-3">
                 <Link
