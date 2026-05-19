@@ -20,6 +20,12 @@ export default async function BlogIndex() {
         <p className="text-zinc-500 mt-2">
           Notes on shipping production AI.
         </p>
+        <Link
+          href="/blog/tags"
+          className="text-sm text-blue-600 dark:text-blue-400 mt-2 inline-block"
+        >
+          Browse by tag &rarr;
+        </Link>
       </header>
       <ul className="space-y-6">
         {posts.map((post) => (
@@ -34,6 +40,9 @@ export default async function BlogIndex() {
                 day: "numeric",
               })}
             </time>
+            <span className="text-sm text-zinc-500">
+              &middot; {post.readingTime} min read
+            </span>
             <h2 className="text-2xl font-bold mt-2 mb-2">
               <Link
                 href={`/blog/${post.slug}`}
@@ -48,9 +57,13 @@ export default async function BlogIndex() {
             {post.tags?.length ? (
               <div className="flex gap-2 mt-3 text-xs text-zinc-500">
                 {post.tags.map((t) => (
-                  <span key={t} className="uppercase tracking-wide">
+                  <Link
+                    key={t}
+                    href={`/blog/tags/${t.toLowerCase()}`}
+                    className="uppercase tracking-wide text-blue-600 dark:text-blue-400 hover:underline"
+                  >
                     #{t}
-                  </span>
+                  </Link>
                 ))}
               </div>
             ) : null}

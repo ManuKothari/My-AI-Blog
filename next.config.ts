@@ -12,6 +12,7 @@ const withMDX = createMDX({
       ["remark-frontmatter", ["yaml"]],
       ["remark-mdx-frontmatter", {}],
       ["remark-gfm", {}],
+      ["remark-math", {}],
     ],
     rehypePlugins: [
       ["rehype-slug", {}],
@@ -23,6 +24,7 @@ const withMDX = createMDX({
           keepBackground: false,
         },
       ],
+      ["rehype-katex", {}],
     ],
   },
 });
