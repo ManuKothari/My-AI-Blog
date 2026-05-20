@@ -1,6 +1,6 @@
 ---
-title: "Building a Multimodal RAG Pipeline for Semantic Image Search using Gemini 3.1 Pro Preview"
-description: "A practical walkthrough of using Gemini 3.1 Pro Preview, multimodal embeddings, vector storage, and cosine similarity to build a semantic photo retrieval system."
+title: "Building a Multimodal RAG Pipeline for Semantic Image Search using Gemini 2.5"
+description: "A practical walkthrough of using Gemini 2.5 Pro, multimodal embeddings, vector storage, and cosine similarity to build a semantic photo retrieval system."
 date: "2026-04-28"
 tags: ["RAG", "Gemini", "Multimodal", "Vector Search", "Tutorial"]
 slug: "multimodal-rag-gemini"
@@ -10,9 +10,9 @@ The photos on your phone are searchable today only because someone — Apple, Go
 
 Multimodal embeddings fix this. Instead of describing an image with text, you let a vision-language model project the image and your query into the *same* high-dimensional vector space, then you ask: which image vectors point closest to the query vector? It's RAG, but the "documents" are pictures.
 
-This post walks through a working pipeline end-to-end. We'll use Google's multimodal embedding endpoint to project images and queries into a shared vector space, and Gemini 3.1 Pro Preview when we need a generative model in the loop (re-ranking, query rewriting, caption augmentation). We'll cover the architecture, generate embeddings, store them, query them, and then talk about what changes when you go from prototype to production.
+This post walks through a working pipeline end-to-end. We'll use Google's multimodal embedding endpoint to project images and queries into a shared vector space, and Gemini 2.5 Pro when we need a generative model in the loop (re-ranking, query rewriting, caption augmentation). We'll cover the architecture, generate embeddings, store them, query them, and then talk about what changes when you go from prototype to production.
 
-A note on which Gemini does what: there are two models in play. `gemini-embedding-2` is the multimodal embedding endpoint — it takes text, images, video, audio, or documents in and returns vectors in a single shared space. `gemini-3.1-pro-preview` is the *generative* multimodal model — images in, text out — which is useful when you want to re-rank results, rewrite queries, or generate captions to augment your index. The two are commonly confused because they share the Gemini brand.
+A note on which Gemini does what: there are two models in play. `gemini-embedding-2` is the multimodal embedding endpoint — it takes text, images, video, audio, or documents in and returns vectors in a single shared space. `gemini-2.5-pro` is the *generative* multimodal model — images in, text out — which is useful when you want to re-rank results, rewrite queries, or generate captions to augment your index. The two are commonly confused because they share the Gemini brand.
 
 ## Architecture overview
 
@@ -56,20 +56,26 @@ def embed_image(path: str) -> list[float]:
     result = client.models.embed_content(
         model=EMBED_MODEL,
         contents=img,
+        config={"task_type": "RETRIEVAL_DOCUMENT"},
     )
     return result.embeddings[0].values
 ```
 
-`gemini-embedding-2` accepts a PIL `Image` directly; you don't need to base64-encode it yourself. By default the model returns a 3072-dimensional vector.
+`gemini-embedding-2` accepts a PIL `Image` directly; you don't need to base64-encode it yourself. By default the model returns a 3072-dimensional vector. We pass `task_type: "RETRIEVAL_DOCUMENT"` so the model optimizes the embedding geometry for asymmetric retrieval (short query → rich document).
 
-For the text query side, the docs recommend prefixing your input with a task instruction so the model knows what kind of relationship to optimize for. For asymmetric retrieval (text query → image document) the convention is:
+For the text query side, the SDK uses a corresponding `task_type` to tell the model you're embedding a search query, not a document:
 
 ```python
-def prepare_query(text: str) -> str:
-    return f"task: search result | query: {text}"
+def embed_query(text: str) -> list[float]:
+    result = client.models.embed_content(
+        model=EMBED_MODEL,
+        contents=text,
+        config={"task_type": "RETRIEVAL_QUERY"},
+    )
+    return result.embeddings[0].values
 ```
 
-The image side stays as raw image content — the task prefix is a text-only convention. In practice we've seen Recall@10 lift by 5–8% over un-prefixed queries on photo libraries, so it's worth the two lines.
+The `RETRIEVAL_QUERY` vs `RETRIEVAL_DOCUMENT` distinction matters. It tells the model to optimize for asymmetric similarity — short queries matching against rich content. In practice we've seen Recall@10 lift by 5–8% over un-typed embeddings on photo libraries, so it's worth the one extra config line.
 
 For a real ingestion run you want concurrency, rate-limit handling, and resumability. A minimal version with `asyncio` and a semaphore looks like this:
 
@@ -116,7 +122,7 @@ def build_index(embeddings: dict[str, list[float]], out: str) -> None:
         pickle.dump({"names": names, "matrix": matrix}, f)
 ```
 
-`gemini-embedding-2` returns vectors that are already L2-normalized — including truncated dimensions (768, 1536), which the model auto-renormalizes. That means cosine similarity collapses to a plain dot product at query time without any pre-processing on your end. If you ever switch to a model that doesn't normalize (older `gemini-embedding-001` truncated outputs, for instance), add `matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)` here.
+`gemini-embedding-2` returns vectors that are already L2-normalized — including truncated dimensions (768, 1536), which the model auto-renormalizes. That means cosine similarity collapses to a plain dot product at query time without any pre-processing on your end. If you ever switch to a model that doesn't normalize (older `text-embedding-004` truncated outputs, for instance), add `matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)` here.
 
 Past 50K vectors, three things start to bite: the matmul slows linearly, the pickle gets ugly to update incrementally, and you start wanting to filter by metadata (date range, album, person). Two upgrade paths:
 
@@ -133,7 +139,8 @@ With normalized vectors, the query path is a few lines of NumPy:
 def search(query: str, index: dict, k: int = 10) -> list[tuple[str, float]]:
     result = client.models.embed_content(
         model=EMBED_MODEL,
-        contents=prepare_query(query),
+        contents=query,
+        config={"task_type": "RETRIEVAL_QUERY"},
     )
     q = np.array(result.embeddings[0].values, dtype=np.float32)
 
@@ -154,6 +161,17 @@ A few things to keep in mind when you're ready to put this in front of users:
 **Cache embeddings aggressively.** Image embeddings cost money and don't change. Keep the `(image_hash → vector)` mapping in a key-value store and only call Gemini for new uploads. A SHA-256 of the file bytes works fine; you don't need a perceptual hash unless you're trying to dedupe re-encodings of the same photo.
 
 **Consider dimension reduction.** `gemini-embedding-2` defaults to 3072 dimensions but is trained with Matryoshka Representation Learning, so you can request 1536 or 768 dimensions via `output_dimensionality` without retraining. Smaller vectors cut storage and search time linearly with the dimension ratio, and the model auto-renormalizes truncated outputs so cosine math stays correct. Run a Recall@10 comparison on your own data before committing — for most photo libraries 1536 holds up; 768 is more aggressive.
+
+```python
+result = client.models.embed_content(
+    model=EMBED_MODEL,
+    contents=img,
+    config={
+        "task_type": "RETRIEVAL_DOCUMENT",
+        "output_dimensionality": 1536,
+    },
+)
+```
 
 **Measure recall, not vibes.** Build a small evaluation set of (query, expected images) pairs by hand — a hundred is plenty to start. Track Recall@10 and MRR (mean reciprocal rank) over time. Without this you have no way to tell whether a change to the prompt, the chunking, or the model actually improved things or just shifted which queries are broken.
 
