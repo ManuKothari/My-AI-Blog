@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { getAllPosts } from "@/lib/posts";
+import NewsletterSignup from "./components/NewsletterSignup";
 
 export default async function Home() {
   const posts = await getAllPosts();
@@ -110,6 +111,10 @@ export default async function Home() {
             </article>
           ))}
         </div>
+      </section>
+
+      <section className="mt-12">
+        <NewsletterSignup />
       </section>
     </main>
   );

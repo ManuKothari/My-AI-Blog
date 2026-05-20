@@ -12,7 +12,7 @@ export default function Footer() {
         About
       </Link>{" "}
       &middot;{" "}
-      <Link href="/demos/multimodal" className="hover:underline">
+      <Link href="/demos" className="hover:underline">
         Demos
       </Link>{" "}
       &middot;{" "}

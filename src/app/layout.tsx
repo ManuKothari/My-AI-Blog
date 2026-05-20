@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import ThemeProvider from "./components/ThemeProvider";
 import ThemeToggle from "./components/ThemeToggle";
+import SearchDialog from "./components/SearchDialog";
 import ChatBot from "./components/ChatBot";
 import Footer from "./components/Footer";
 import Link from "next/link";
@@ -73,7 +74,7 @@ export default function RootLayout({
                 Blog
               </Link>
               <Link
-                href="/demos/multimodal"
+                href="/demos"
                 className="text-sm text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
               >
                 Demos
@@ -84,6 +85,7 @@ export default function RootLayout({
               >
                 About
               </Link>
+              <SearchDialog />
               <a
                 href="/rss.xml"
                 className="text-sm text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
