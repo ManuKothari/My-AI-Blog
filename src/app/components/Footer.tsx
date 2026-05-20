@@ -12,6 +12,10 @@ export default function Footer() {
         About
       </Link>{" "}
       &middot;{" "}
+      <Link href="/demos/multimodal" className="hover:underline">
+        Demos
+      </Link>{" "}
+      &middot;{" "}
       <a href="/rss.xml" className="hover:underline">
         RSS
       </a>
