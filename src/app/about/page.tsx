@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Image from "next/image";
 import Link from "next/link";
 
 export const metadata: Metadata = {
@@ -21,14 +22,57 @@ export default function AboutPage() {
         <h1 className="text-4xl font-bold mt-4">About Me</h1>
       </header>
 
+      <div className="not-prose flex flex-col sm:flex-row items-start gap-8 mb-10">
+        <Image
+          src="/manu-kothari.jpg"
+          alt="Manu Kothari"
+          width={180}
+          height={180}
+          className="rounded-2xl shadow-md"
+          priority
+        />
+        <div>
+          <p className="text-lg text-zinc-700 dark:text-zinc-300 leading-relaxed">
+            Senior Machine Learning Engineer at Apple, where I work on
+            Apple Intelligence — building retrieval-augmented generation
+            pipelines that run on-device to power personal context in photos
+            ranking and retrieval.
+          </p>
+          <p className="text-lg text-zinc-700 dark:text-zinc-300 leading-relaxed mt-3">
+            Before Apple, I built award-winning AI systems at Myntra
+            (Walmart-Flipkart Group) that shipped to millions of users. I hold
+            an M.S. in Computer Science (ML) from Georgia Tech with a 4.0 GPA
+            and a B.E. from PES Institute of Technology as University Gold
+            Medalist.
+          </p>
+          <div className="flex gap-4 mt-4 text-sm">
+            <a
+              href="https://linkedin.com/in/manukothari"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              LinkedIn
+            </a>
+            <a
+              href="https://github.com/ManuKothari"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              GitHub
+            </a>
+            <a
+              href="mailto:manukothari@gmail.com"
+              className="text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Email
+            </a>
+          </div>
+        </div>
+      </div>
+
       <div className="prose prose-zinc dark:prose-invert max-w-none">
-        <p>
-          I&apos;m a Senior Machine Learning Engineer at Apple, where I work on
-          Apple Intelligence — building retrieval-augmented generation pipelines
-          that run on-device to power personal context in photos ranking and
-          retrieval. Before Apple, I built award-winning AI systems at Myntra
-          (Walmart-Flipkart Group) that shipped to millions of users.
-        </p>
         <p>
           I write about taking AI from prototype to production: RAG
           architectures, LLM evaluation, multimodal embeddings, agentic systems,
