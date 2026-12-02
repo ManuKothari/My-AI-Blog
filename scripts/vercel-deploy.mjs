@@ -9,12 +9,18 @@
  * never file contents. All effects sit behind the `deps` argument of `main`.
  */
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { runIfMain } from "./lib/run-cli.mjs";
 
-/** Names or directories that must never appear in the upload listing. */
+/**
+ * Names or directories that must never appear in the upload listing. A
+ * trailing `/` matches a directory at any depth, a leading or trailing `*`
+ * matches a file-name suffix or prefix, anything else is an exact file name.
+ * `package-lock.json` is deliberately absent: it may ship, but only while it
+ * resolves from the public registry (see `findLockfileHosts`).
+ */
 export const FORBIDDEN_PATTERNS = [
   "nametoken.txt",
-  "package-lock.json",
   ".env*",
   ".vercel/",
   "plans/",
@@ -28,8 +34,8 @@ export const FORBIDDEN_PATTERNS = [
 /** Paths the production build cannot succeed without; a trailing slash means a directory. */
 export const REQUIRED_PATHS = ["package.json", "next.config.ts", "src/app/layout.tsx", "content/posts/"];
 
-const FORBIDDEN_NAMES = new Set(["nametoken.txt", "package-lock.json"]);
-const FORBIDDEN_DIRS = new Set([".vercel", "plans", "packages", "__tests__", "scripts", ".claude"]);
+const LOCKFILE = "package-lock.json";
+const PUBLIC_REGISTRY_HOST = "registry.npmjs.org";
 
 const USAGE = "Usage: vercel-deploy.mjs --project <name> [--scope <team>] [--check]";
 
@@ -87,15 +93,53 @@ export function extractPaths(output) {
   return [...new Set(candidates.filter(isPathLike).map(normalize))];
 }
 
+/** Compiles one FORBIDDEN_PATTERNS entry into a predicate over `(directorySegments, fileName)`. */
+function compilePattern(pattern) {
+  if (pattern.endsWith("/")) {
+    const dir = pattern.slice(0, -1);
+    return (dirs) => dirs.includes(dir);
+  }
+  if (pattern.endsWith("*")) {
+    const prefix = pattern.slice(0, -1);
+    return (_dirs, name) => name.startsWith(prefix);
+  }
+  if (pattern.startsWith("*")) {
+    const suffix = pattern.slice(1);
+    return (_dirs, name) => name.endsWith(suffix);
+  }
+  return (_dirs, name) => name === pattern;
+}
+
+const FORBIDDEN_MATCHERS = FORBIDDEN_PATTERNS.map(compilePattern);
+
 function isForbidden(file) {
   const segments = file.split("/");
   const name = segments.at(-1);
-  return (
-    FORBIDDEN_NAMES.has(name) ||
-    name.startsWith(".env") ||
-    name.endsWith(".tsbuildinfo") ||
-    segments.slice(0, -1).some((segment) => FORBIDDEN_DIRS.has(segment))
-  );
+  const dirs = segments.slice(0, -1);
+  return FORBIDDEN_MATCHERS.some((matches) => matches(dirs, name));
+}
+
+/**
+ * Returns the distinct hosts in a lockfile that are not the public npm
+ * registry: every `resolved` URL host, plus any `apple.com` host mentioned
+ * anywhere in the file.
+ */
+export function findLockfileHosts(lockText) {
+  const hosts = new Set();
+  for (const match of lockText.matchAll(/"resolved":\s*"https?:\/\/([^/"]+)/g)) hosts.add(match[1]);
+  for (const match of lockText.matchAll(/[\w.-]*apple\.com/g)) hosts.add(match[0]);
+  hosts.delete(PUBLIC_REGISTRY_HOST);
+  return [...hosts];
+}
+
+/** Reads the local lockfile; resolves to null when there is none. */
+async function defaultReadLockfile() {
+  try {
+    return await readFile(LOCKFILE, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
 }
 
 /** Classifies a dry-run listing into forbidden paths and missing required paths. */
@@ -125,6 +169,7 @@ function defaultRun(command, args) {
 export async function main(argv, deps = {}) {
   const run = deps.run ?? defaultRun;
   const log = deps.log ?? ((line) => console.log(line));
+  const readLockfile = deps.readLockfile ?? defaultReadLockfile;
 
   let options;
   try {
@@ -145,9 +190,13 @@ export async function main(argv, deps = {}) {
 
   const listing = `${dry.stdout}\n${dry.stderr}`;
   const { forbidden, missing } = findUploadViolations(listing);
-  const summary = `Upload check: ${extractPaths(listing).length} files, ${forbidden.length} forbidden, ${missing.length} missing`;
-  if (forbidden.length > 0 || missing.length > 0) {
+  const uploaded = extractPaths(listing);
+  const lockfileHosts = uploaded.includes(LOCKFILE) ? findLockfileHosts((await readLockfile()) ?? "") : [];
+  const violationCount = forbidden.length + lockfileHosts.length;
+  const summary = `Upload check: ${uploaded.length} files, ${violationCount} forbidden, ${missing.length} missing`;
+  if (violationCount > 0 || missing.length > 0) {
     forbidden.forEach((p) => log(`forbidden: ${p}`));
+    lockfileHosts.forEach((host) => log(`forbidden: ${LOCKFILE} (non-public registry host: ${host})`));
     missing.forEach((p) => log(`missing: ${p}`));
     log(summary);
     return 1;
