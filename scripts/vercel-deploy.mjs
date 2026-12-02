@@ -18,8 +18,8 @@ import { runIfMain } from "./lib/run-cli.mjs";
  * a directory at any depth, a leading or trailing `*` matches a file-name
  * suffix or prefix, anything else is an exact file name. Secret names are
  * prefixes so backups and editor leftovers (`nametoken.txt.bak`) match too.
- * `package-lock.json` is deliberately absent: it may ship, but only while it
- * resolves from the public registry (see `findLockfileHosts`).
+ * `package-lock.json` is deliberately absent: it must ship, but only while it
+ * resolves from the public registry (see `findLockfileViolations`).
  */
 export const FORBIDDEN_PATTERNS = [
   "nametoken*",
@@ -33,10 +33,15 @@ export const FORBIDDEN_PATTERNS = [
   "*.tsbuildinfo",
 ];
 
-/** Paths the production build cannot succeed without; a trailing slash means a directory. */
-export const REQUIRED_PATHS = ["package.json", "next.config.ts", "src/app/layout.tsx", "content/posts/"];
-
 const LOCKFILE = "package-lock.json";
+
+/**
+ * Paths the production build cannot succeed without; a trailing slash means a
+ * directory. The lockfile is required: it is committed, and an upload without
+ * it would re-resolve dependencies unvetted.
+ */
+export const REQUIRED_PATHS = ["package.json", LOCKFILE, "next.config.ts", "src/app/layout.tsx", "content/posts/"];
+
 const PUBLIC_REGISTRY_HOST = "registry.npmjs.org";
 
 const USAGE = "Usage: vercel-deploy.mjs --project <name> [--scope <team>] [--check]";
@@ -122,17 +127,54 @@ function isForbidden(file) {
   return FORBIDDEN_MATCHERS.some((matches) => matches(dirs, name));
 }
 
+function collectResolved(value, out) {
+  if (Array.isArray(value)) value.forEach((v) => collectResolved(v, out));
+  else if (value && typeof value === "object") {
+    for (const [key, v] of Object.entries(value)) {
+      if (key === "resolved") out.push(v);
+      else collectResolved(v, out);
+    }
+  }
+}
+
+/** Reason a single `resolved` value may not ship, or null. Never echoes credentials or the raw value. */
+function resolvedViolation(resolved) {
+  if (typeof resolved !== "string") return "non-string resolved value";
+  let url;
+  try {
+    url = new URL(resolved);
+  } catch {
+    return "unparseable resolved URL";
+  }
+  if (url.protocol !== "https:") return `non-https resolved URL (${url.protocol.replace(/:$/, "")})`;
+  if (url.hostname !== PUBLIC_REGISTRY_HOST || url.port) return `non-public registry host: ${url.hostname}`;
+  if (url.username || url.password) return "credentials in resolved URL";
+  return null;
+}
+
 /**
- * Returns the distinct hosts in a lockfile that are not the public npm
- * registry: every `resolved` URL host, plus any `apple.com` host mentioned
- * anywhere in the file.
+ * Returns the distinct reasons a lockfile may not ship: it is not valid JSON,
+ * any `resolved` value is not an `https:` URL on the public npm registry, or
+ * an `apple.com` host is mentioned anywhere in the file. Reasons never contain
+ * URL userinfo or paths, only scheme names and hostnames.
  */
-export function findLockfileHosts(lockText) {
-  const hosts = new Set();
-  for (const match of lockText.matchAll(/"resolved":\s*"https?:\/\/([^/"]+)/g)) hosts.add(match[1]);
-  for (const match of lockText.matchAll(/[\w.-]*apple\.com/g)) hosts.add(match[0]);
-  hosts.delete(PUBLIC_REGISTRY_HOST);
-  return [...hosts];
+export function findLockfileViolations(lockText) {
+  const reasons = new Set();
+  let lock;
+  try {
+    lock = JSON.parse(lockText);
+  } catch {
+    return ["lockfile is not valid JSON"];
+  }
+  if (!lock || typeof lock !== "object") return ["lockfile is not valid JSON"];
+  const resolved = [];
+  collectResolved(lock, resolved);
+  for (const value of resolved) {
+    const reason = resolvedViolation(value);
+    if (reason) reasons.add(reason);
+  }
+  for (const match of lockText.matchAll(/[\w.-]*apple\.com/gi)) reasons.add(`non-public registry host: ${match[0].toLowerCase()}`);
+  return [...reasons];
 }
 
 /** Reads the local lockfile; resolves to null when there is none. */
@@ -194,12 +236,16 @@ export async function main(argv, deps = {}) {
   const listing = `${dry.stdout}\n${dry.stderr}`;
   const { forbidden, missing } = findUploadViolations(listing);
   const uploaded = extractPaths(listing);
-  const lockfileHosts = uploaded.includes(LOCKFILE) ? findLockfileHosts((await readLockfile()) ?? "") : [];
-  const violationCount = forbidden.length + lockfileHosts.length;
+  let lockfileProblems = [];
+  if (uploaded.includes(LOCKFILE)) {
+    const lockText = await readLockfile();
+    lockfileProblems = lockText === null ? ["lockfile is missing locally"] : findLockfileViolations(lockText);
+  }
+  const violationCount = forbidden.length + lockfileProblems.length;
   const summary = `Upload check: ${uploaded.length} files, ${violationCount} forbidden, ${missing.length} missing`;
   if (violationCount > 0 || missing.length > 0) {
     forbidden.forEach((p) => log(`forbidden: ${p}`));
-    lockfileHosts.forEach((host) => log(`forbidden: ${LOCKFILE} (non-public registry host: ${host})`));
+    lockfileProblems.forEach((reason) => log(`forbidden: ${LOCKFILE} (${reason})`));
     missing.forEach((p) => log(`missing: ${p}`));
     log(summary);
     return 1;

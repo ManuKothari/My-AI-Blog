@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { findLockfileHosts, findUploadViolations, main, parseArgs } from "../../scripts/vercel-deploy.mjs";
+import { findLockfileViolations, findUploadViolations, main, parseArgs } from "../../scripts/vercel-deploy.mjs";
 
 /** A listing that satisfies every required path and contains nothing forbidden. */
-const CLEAN_FILES = ["package.json", "next.config.ts", "src/app/layout.tsx", "content/posts/hello.mdx", "public/icon.svg"];
+const CLEAN_FILES = ["package.json", "package-lock.json", "next.config.ts", "src/app/layout.tsx", "content/posts/hello.mdx", "public/icon.svg"];
 const CLEAN_JSON = JSON.stringify({ files: CLEAN_FILES.map((file) => ({ file })) });
 
 type Result = { code: number; stdout: string; stderr: string };
@@ -101,6 +101,7 @@ describe("findUploadViolations", () => {
   it("fails an empty listing through the required paths", () => {
     expect(findUploadViolations("").missing).toEqual([
       "package.json",
+      "package-lock.json",
       "next.config.ts",
       "src/app/layout.tsx",
       "content/posts/",
@@ -128,41 +129,84 @@ describe("parseArgs", () => {
   });
 });
 
-describe("findLockfileHosts", () => {
-  const lock = (...urls: string[]) =>
+describe("findLockfileViolations", () => {
+  const lock = (...urls: unknown[]) =>
     JSON.stringify({ packages: Object.fromEntries(urls.map((resolved, i) => [`node_modules/p${i}`, { version: "1.0.0", resolved }])) });
 
   it("accepts a lockfile that resolves only from the public registry", () => {
-    expect(findLockfileHosts(lock("https://registry.npmjs.org/a/-/a-1.0.0.tgz"))).toEqual([]);
+    expect(findLockfileViolations(lock("https://registry.npmjs.org/a/-/a-1.0.0.tgz"))).toEqual([]);
+  });
+
+  it("accepts entries without a resolved field", () => {
+    expect(findLockfileViolations(JSON.stringify({ packages: { "": { name: "x" }, "node_modules/l": { link: true } } }))).toEqual([]);
   });
 
   it.each(["https://artifacts.apple.com/artifactory/api/npm/npm-apple/a/-/a-1.0.0.tgz", "https://npm.apple.com/a/-/a-1.0.0.tgz"])(
     "reports an internal host: %s",
     (url) => {
-      expect(findLockfileHosts(lock("https://registry.npmjs.org/b/-/b-1.0.0.tgz", url))).toEqual([new URL(url).host]);
+      const reasons = findLockfileViolations(lock("https://registry.npmjs.org/b/-/b-1.0.0.tgz", url));
+
+      expect(reasons).toContain(`non-public registry host: ${new URL(url).hostname}`);
     },
   );
 
   it("reports any other non-public registry once", () => {
-    const hosts = findLockfileHosts(lock("https://mirror.example.com/a.tgz", "https://mirror.example.com/b.tgz"));
+    const reasons = findLockfileViolations(lock("https://mirror.example.com/a.tgz", "https://mirror.example.com/b.tgz"));
 
-    expect(hosts).toEqual(["mirror.example.com"]);
+    expect(reasons).toEqual(["non-public registry host: mirror.example.com"]);
+  });
+
+  it.each([
+    ["git+ssh", "git+ssh://git@github.com/o/r.git#abc", "non-https resolved URL (git+ssh)"],
+    ["git+https", "git+https://registry.npmjs.org/o/r.git", "non-https resolved URL (git+https)"],
+    ["file", "file:../local-pkg", "non-https resolved URL (file)"],
+    ["plain http", "http://registry.npmjs.org/a.tgz", "non-https resolved URL (http)"],
+    ["uppercase scheme on another host", "HTTPS://Mirror.Example.com/a.tgz", "non-public registry host: mirror.example.com"],
+    ["a non-default port", "https://registry.npmjs.org:8443/a.tgz", "non-public registry host: registry.npmjs.org"],
+    ["a malformed URL", "not a url", "unparseable resolved URL"],
+    ["a non-string value", 42, "non-string resolved value"],
+  ])("rejects %s", (_name, resolved, reason) => {
+    expect(findLockfileViolations(lock(resolved))).toEqual([reason]);
+  });
+
+  it("accepts an uppercase scheme and host that normalize to the public registry", () => {
+    expect(findLockfileViolations(lock("HTTPS://Registry.NPMJS.org/a.tgz"))).toEqual([]);
+  });
+
+  it("finds nested resolved values in the legacy dependencies layout", () => {
+    const legacy = JSON.stringify({ dependencies: { a: { dependencies: { b: { resolved: "https://mirror.example.com/b.tgz" } } } } });
+
+    expect(findLockfileViolations(legacy)).toEqual(["non-public registry host: mirror.example.com"]);
+  });
+
+  it.each(["", "{not json", "null"])("treats unparseable or empty content %j as a violation", (text) => {
+    expect(findLockfileViolations(text)).toEqual(["lockfile is not valid JSON"]);
+  });
+
+  it("never echoes credentials from a resolved URL", () => {
+    const reasons = findLockfileViolations(
+      lock("https://user:s3cret@registry.npmjs.org/a.tgz", "https://user:s3cret@mirror.example.com/b.tgz"),
+    );
+
+    expect(reasons.sort()).toEqual(["credentials in resolved URL", "non-public registry host: mirror.example.com"]);
+    expect(JSON.stringify(reasons)).not.toContain("s3cret");
   });
 
   it("reports an apple.com mention outside resolved URLs", () => {
-    expect(findLockfileHosts('{"note": "see https://npm.apple.com/x"}')).toEqual(["npm.apple.com"]);
+    expect(findLockfileViolations('{"note": "see https://npm.apple.com/x"}')).toEqual(["non-public registry host: npm.apple.com"]);
   });
 });
 
 describe("main", () => {
-  const withLockfile = JSON.stringify({ files: [...CLEAN_FILES, "package-lock.json"].map((file) => ({ file })) });
+  const withLockfile = CLEAN_JSON;
   const publicLock = JSON.stringify({ packages: { "node_modules/a": { resolved: "https://registry.npmjs.org/a/-/a-1.0.0.tgz" } } });
   const appleLock = JSON.stringify({ packages: { "node_modules/a": { resolved: "https://npm.apple.com/a/-/a-1.0.0.tgz" } } });
+  const readLockfile = async () => publicLock;
 
   it("a public-registry lockfile in the upload passes", async () => {
     const { run } = fakeRunner([ok(withLockfile)]);
 
-    const code = await main(["--check", "--project", "p"], { run, log: vi.fn(), readLockfile: async () => publicLock });
+    const code = await main(["--check", "--project", "p"], { run, log: vi.fn(), readLockfile });
 
     expect(code).toBe(0);
   });
@@ -178,19 +222,55 @@ describe("main", () => {
     expect(lines).toContain("forbidden: package-lock.json (non-public registry host: npm.apple.com)");
   });
 
-  it("the lockfile is not read when it is not part of the upload", async () => {
-    const { run } = fakeRunner([ok(CLEAN_JSON)]);
-    const readLockfile = vi.fn();
+  it.each([
+    ["a git+ssh dependency", JSON.stringify({ packages: { a: { resolved: "git+ssh://git@github.com/o/r.git" } } })],
+    ["malformed JSON", "{oops"],
+  ])("%s in the lockfile fails closed", async (_name, text) => {
+    const { run, calls } = fakeRunner([ok(withLockfile)]);
 
-    await main(["--check", "--project", "p"], { run, log: vi.fn(), readLockfile });
+    const code = await main(["--project", "p"], { run, log: vi.fn(), readLockfile: async () => text });
 
-    expect(readLockfile).not.toHaveBeenCalled();
+    expect(code).toBe(1);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a lockfile absent locally fails closed", async () => {
+    const { run } = fakeRunner([ok(withLockfile)]);
+    const lines: string[] = [];
+
+    const code = await main(["--check", "--project", "p"], { run, log: (l: string) => lines.push(l), readLockfile: async () => null });
+
+    expect(code).toBe(1);
+    expect(lines).toContain("forbidden: package-lock.json (lockfile is missing locally)");
+  });
+
+  it("a lockfile missing from the upload listing fails as a missing required path", async () => {
+    const listing = JSON.stringify({ files: CLEAN_FILES.filter((f) => f !== "package-lock.json") });
+    const { run } = fakeRunner([ok(listing)]);
+    const lines: string[] = [];
+
+    const code = await main(["--check", "--project", "p"], { run, log: (l: string) => lines.push(l), readLockfile });
+
+    expect(code).toBe(1);
+    expect(lines).toContain("missing: package-lock.json");
+  });
+
+  it("credentials in a resolved URL never reach the log", async () => {
+    const secretLock = JSON.stringify({ packages: { a: { resolved: "https://user:s3cret@mirror.example.com/a.tgz" } } });
+    const { run } = fakeRunner([ok(withLockfile)]);
+    const lines: string[] = [];
+
+    const code = await main(["--project", "p"], { run, log: (l: string) => lines.push(l), readLockfile: async () => secretLock });
+
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain("mirror.example.com");
+    expect(lines.join("\n")).not.toContain("s3cret");
   });
 
   it("--check never requests a production deploy", async () => {
     const { run, calls } = fakeRunner([ok(CLEAN_JSON)]);
 
-    const code = await main(["--check", "--project", "my-ai-blog"], { run, log: vi.fn() });
+    const code = await main(["--check", "--project", "my-ai-blog"], { run, log: vi.fn(), readLockfile });
 
     expect(code).toBe(0);
     expect(calls).toHaveLength(1);
@@ -202,7 +282,7 @@ describe("main", () => {
   it("passes --scope to the dry run when given", async () => {
     const { run, calls } = fakeRunner([ok(CLEAN_JSON)]);
 
-    await main(["--check", "--project", "p", "--scope", "team"], { run, log: vi.fn() });
+    await main(["--check", "--project", "p", "--scope", "team"], { run, log: vi.fn(), readLockfile });
 
     expect(calls[0].args).toEqual(["deploy", "--dry", "--non-interactive", "--project", "p", "--scope", "team"]);
   });
@@ -212,19 +292,19 @@ describe("main", () => {
     const { run, calls } = fakeRunner([ok(listing)]);
     const lines: string[] = [];
 
-    const code = await main(["--project", "my-ai-blog"], { run, log: (l: string) => lines.push(l) });
+    const code = await main(["--project", "my-ai-blog"], { run, log: (l: string) => lines.push(l), readLockfile });
 
     expect(code).toBe(1);
     expect(calls).toHaveLength(1);
     expect(calls.flatMap((c) => c.args)).not.toContain("--prod");
     expect(lines.join("\n")).toContain("nametoken.txt");
-    expect(lines.at(-1)).toBe("Upload check: 6 files, 1 forbidden, 0 missing");
+    expect(lines.at(-1)).toBe("Upload check: 7 files, 1 forbidden, 0 missing");
   });
 
   it("a failing dry run fails closed", async () => {
     const { run, calls } = fakeRunner([{ code: 1, stdout: CLEAN_JSON, stderr: "boom" }]);
 
-    const code = await main(["--project", "my-ai-blog"], { run, log: vi.fn() });
+    const code = await main(["--project", "my-ai-blog"], { run, log: vi.fn(), readLockfile });
 
     expect(code).toBe(1);
     expect(calls).toHaveLength(1);
@@ -235,20 +315,20 @@ describe("main", () => {
     const { run, calls } = fakeRunner([ok(CLEAN_JSON), ok("https://my-ai-blog-abc.vercel.app\n")]);
     const lines: string[] = [];
 
-    const code = await main(["--project", "my-ai-blog"], { run, log: (l: string) => lines.push(l) });
+    const code = await main(["--project", "my-ai-blog"], { run, log: (l: string) => lines.push(l), readLockfile });
 
     expect(code).toBe(0);
     expect(calls).toHaveLength(2);
     expect(calls[1].args).toEqual(["deploy", "--prod", "--yes", "--project", "my-ai-blog"]);
     expect(calls.filter((c) => c.args.includes("--prod"))).toHaveLength(1);
     expect(lines).toContain("https://my-ai-blog-abc.vercel.app");
-    expect(lines.at(-1)).toBe("Upload check: 5 files, 0 forbidden, 0 missing");
+    expect(lines.at(-1)).toBe("Upload check: 6 files, 0 forbidden, 0 missing");
   });
 
   it("a failing production deploy returns 1", async () => {
     const { run } = fakeRunner([ok(CLEAN_JSON), { code: 1, stdout: "", stderr: "denied" }]);
 
-    expect(await main(["--project", "p"], { run, log: vi.fn() })).toBe(1);
+    expect(await main(["--project", "p"], { run, log: vi.fn(), readLockfile })).toBe(1);
   });
 
   it("a usage error returns 2 without running vercel", async () => {
