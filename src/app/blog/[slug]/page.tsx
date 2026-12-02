@@ -13,13 +13,13 @@ import {
 import { getRelatedPosts, getSeriesNavigation } from "@/lib/post-relations";
 import { blogPostingSchema, breadcrumbSchema } from "@/lib/json-ld";
 import { buildArticleMetadata, truncateMeta } from "@/lib/seo";
-import { tagHref } from "@/lib/topics";
 import AuthorCard from "@/app/components/AuthorCard";
 import JsonLd from "@/app/components/JsonLd";
 import PostList from "@/app/components/PostList";
 import ReadingProgress from "@/app/components/ReadingProgress";
 import SeriesNav from "@/app/components/SeriesNav";
 import TableOfContents from "@/app/components/TableOfContents";
+import TagList from "@/app/components/TagList";
 
 export const dynamicParams = false;
 
@@ -83,20 +83,7 @@ function PostHeader({ meta }: { meta: PostMeta }) {
         <span aria-hidden="true">·</span>
         <span>{meta.readingTime} min read</span>
       </p>
-      {meta.tags.length > 0 ? (
-        <ul className="mt-4 flex flex-wrap gap-2">
-          {meta.tags.map((tag) => (
-            <li key={tag}>
-              <Link
-                href={tagHref(tag)}
-                className="rounded border border-border px-2 py-0.5 font-mono text-xs text-muted transition-colors hover:text-accent"
-              >
-                #{tag}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      <TagList tags={meta.tags} className="mt-4" />
     </header>
   );
 }

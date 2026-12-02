@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { formatPostDate, type PostMeta } from "@/lib/posts";
 import { groupPostsByYear } from "@/lib/post-relations";
-import { tagHref } from "@/lib/topics";
+import TagList from "./TagList";
 
 type HeadingLevel = 2 | 3 | 4 | 5 | 6;
 
@@ -49,20 +49,7 @@ function PostRow({
       {variant === "full" ? (
         <p className="mt-2 text-muted">{post.description}</p>
       ) : null}
-      {showTags && post.tags.length > 0 ? (
-        <ul className="mt-3 flex flex-wrap gap-2">
-          {post.tags.map((tag) => (
-            <li key={tag}>
-              <Link
-                href={tagHref(tag)}
-                className="rounded border border-border px-2 py-0.5 font-mono text-xs text-muted transition-colors hover:text-accent"
-              >
-                #{tag}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      {showTags ? <TagList tags={post.tags} className="mt-3" /> : null}
     </article>
   );
 }
