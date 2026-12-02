@@ -1,192 +1,414 @@
 ---
-title: "Building a Multimodal RAG Pipeline for Semantic Image Search using Gemini 2.5"
-description: "A practical walkthrough of using Gemini 2.5 Pro, multimodal embeddings, vector storage, and cosine similarity to build a semantic photo retrieval system."
-date: "2026-04-28"
-tags: ["RAG", "Gemini", "Multimodal", "Vector Search", "Tutorial"]
+title: "Multimodal RAG with Gemini: Build Semantic Image Search"
+description: "Build multimodal RAG for semantic image search with Gemini embeddings: ingest, embed, index, query, and rerank in Python, plus what breaks first at scale."
+date: "2026-02-24"
+updated: "2026-12-02"
+tags: ["RAG", "Gemini", "Multimodal", "Vector Search", "Embeddings", "Tutorial"]
 slug: "multimodal-rag-gemini"
 series: "Production RAG"
 seriesOrder: 1
 ---
 
-The photos on your phone are searchable today only because someone — Apple, Google, or you — paid the cost of *labeling* them. That labeling is brittle. It collapses a rich visual scene into a handful of keywords (`beach`, `dog`, `sunset`) and throws everything else away. So a query like *"the photo where my niece is reaching for the cake but hasn't grabbed it yet"* returns nothing useful, even though every detail you described is sitting right there in the pixels.
+Multimodal RAG for image search needs one embedding model that places photos and text queries in the same vector space, then a dot product to rank them. A normalized NumPy matrix holds tens of thousands of photos, a query costs one embedding call, and a generative model can re-order the top candidates by looking at the pictures. The math is trivial; the failures happen at the edges: image payloads, preview model ids, and the bill for re-embedding. This walkthrough builds the pipeline stage by stage and ends with what breaks first.
 
-Multimodal embeddings fix this. Instead of describing an image with text, you let a vision-language model project the image and your query into the *same* high-dimensional vector space, then you ask: which image vectors point closest to the query vector? It's RAG, but the "documents" are pictures.
+Keyword labels (`beach`, `dog`, `sunset`) throw away what makes a query specific. A search for *a child reaching for a cake, hand still in the air* matches no label, yet every detail sits in the pixels. Embeddings keep that detail: a vision-language model maps the photo and the sentence into the same space, and nearness in that space stands in for relevance. It is RAG where the documents are pictures. This is part 1 of the [Production RAG series](/series/production-rag).
 
-This post walks through a working pipeline end-to-end. We'll use Google's multimodal embedding endpoint to project images and queries into a shared vector space, and Gemini 2.5 Pro when we need a generative model in the loop (re-ranking, query rewriting, caption augmentation). We'll cover the architecture, generate embeddings, store them, query them, and then talk about what changes when you go from prototype to production.
+## How multimodal RAG for image search works
 
-A note on which Gemini does what: there are two models in play. `gemini-embedding-2-preview` is the multimodal embedding endpoint — it takes text, images, video, audio, or documents in and returns vectors in a single shared space. `gemini-2.5-pro` is the *generative* multimodal model — images in, text out — which is useful when you want to re-rank results, rewrite queries, or generate captions to augment your index. The two are commonly confused because they share the Gemini brand.
-
-## Architecture overview
-
-The system is two paths bolted to the same vector store.
+The pipeline has two paths that meet at one matrix.
 
 ```text
-INGEST                                       QUERY
-──────                                       ─────
-images/   ─┐                       text   ─┐
-            ├─► gemini-embedding-2-preview ──► vec ──┐  ├─► gemini-embedding-2-preview ──► vec
-metadata ─┘                              │                          │
-                                         ▼                          ▼
-                                   ┌──────────────────────────────────┐
-                                   │  Vector store (NumPy / FAISS /   │
-                                   │  pgvector)                       │
-                                   └──────────────────────────────────┘
-                                                   │
-                                                   ▼
-                                            top-k by cosine
+INGEST (once per photo)                  QUERY (every search)
+-----------------------                  --------------------
+photos/                                  "a child reaching for a cake"
+  |                                                  |
+  v                                                  v
+hash; skip if already indexed            embed text (RETRIEVAL_QUERY)
+  |                                                  |
+  v                                                  |
+upright + shrink                                     |
+  |                                                  |
+  v                                                  |
+embed image (RETRIEVAL_DOCUMENT)                     |
+  |                                                  |
+  v                                                  v
++----------------------------------------------------------------+
+| index: float32 matrix (N x 768), unit-length rows + manifest   |
++----------------------------------------------------------------+
+                                                     |
+                                      dot product, keep top 50
+                                                     v
+                              rerank: generative model sees 50 thumbnails
+                                                     |
+                                                     v
+                                                  top 10
 ```
 
-The crucial property: ingestion and query both pass through the *same* embedding model, so the vectors live in a shared geometry. A photo of a labrador on a beach and the query *"golden dog on sand"* end up near each other not because of shared keywords, but because the model learned that they describe the same kind of scene.
+Each stage makes one decision that matters, summarized here and defended in the sections that follow.
 
-What you control is everything around the model: how images get in, how vectors get stored, how queries get rewritten, and how results get ranked. The model itself is a black box you call over the network.
+| Stage | Decision | Reason |
+|---|---|---|
+| Ingest | Key by content hash; upright and shrink each photo | Renames and duplicates cost nothing; payloads stay small |
+| Embed | One image per request, 768 dimensions, normalize every vector | Avoids silently merged inputs; dot product then equals cosine |
+| Index | NumPy matrix plus a manifest naming the model | Exact search, no infrastructure, and a guard against mixed vector spaces |
+| Query | Embed the text with the query task type, take the top 50 | One cheap network call; exact scores become ground truth later |
+| Rerank | Generative model orders 50 thumbnails and falls back on failure | Catches relations and negations that one vector blurs |
 
-## Generating embeddings with gemini-embedding-2-preview
+Two models are involved, and the shared Gemini name invites confusion. The embedding model (`gemini-embedding-2-preview` here) turns inputs into vectors. The generative model (`gemini-2.5-flash`, with `gemini-2.5-pro` as the swap when quality outweighs latency) reads images and writes text. The embedding id appears in the multimodal example in the google-genai SDK's documentation and in the AI SDK's model list; the word `preview` means it can be renamed or retired. This site's text-only [embedding demo](/demos/embeddings) uses `gemini-embedding-001`, a different model with a different vector space, so vectors from the two cannot be compared.
 
-Install the new Google GenAI SDK and set your API key as `GEMINI_API_KEY`. The SDK auto-discovers the env var when you instantiate the client.
+Install with `uv add google-genai numpy pillow` and set `GEMINI_API_KEY`. The snippets were run end to end against google-genai 2.5.0 with the HTTP layer stubbed, which verifies request shapes and control flow but not live model behavior, so confirm model ids and limits against Google's current documentation before shipping.
+
+## Ingest: hash, straighten, and shrink the photos
+
+Two decisions here pay off immediately. The first is the cache key. Hashing the original file bytes (SHA-256) instead of the path means renames, moves, and exact duplicates never trigger a second embedding, and an interrupted run resumes by skipping whatever is already indexed. A perceptual hash would also catch re-encodes, at the price of a dependency and false positives.
+
+The second is cleaning the image before it leaves the machine. Phone cameras often record rotation as EXIF metadata and leave the pixels sideways, so a resize that discards EXIF yields an image that embeds as a sideways scene; `ImageOps.exif_transpose` applies the rotation first. Shrinking to a 1024-pixel longest edge cuts upload time, and base64 inflates bytes by a third (a 3 MB original is a 4 MB request body). The 1024 figure is a starting point, not a Google recommendation: embed a sample at two sizes and compare hit rate on real queries before shrinking further.
 
 ```python
-import os
-from google import genai
-from PIL import Image
+import hashlib
+import io
+from pathlib import Path
 
-client = genai.Client()
+from PIL import Image, ImageOps
 
-EMBED_MODEL = "gemini-embedding-2-preview"
+MAX_EDGE = 1024  # a starting point; confirm recall holds before shrinking further
+PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 
-def embed_image(path: str) -> list[float]:
-    img = Image.open(path)
-    result = client.models.embed_content(
-        model=EMBED_MODEL,
-        contents=img,
-        config={"task_type": "RETRIEVAL_DOCUMENT"},
-    )
-    return result.embeddings[0].values
+
+def sha256_of(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def prepare_jpeg(path: Path, max_edge: int = MAX_EDGE) -> bytes:
+    """Upright, downscaled JPEG bytes for one photo."""
+    with Image.open(path) as img:
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        img.thumbnail((max_edge, max_edge))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
 ```
 
-`gemini-embedding-2-preview` accepts a PIL `Image` directly; you don't need to base64-encode it yourself. By default the model returns a 3072-dimensional vector. We pass `task_type: "RETRIEVAL_DOCUMENT"` so the model optimizes the embedding geometry for asymmetric retrieval (short query → rich document).
+## Embed: one vector per image, 768 dimensions, unit length
 
-For the text query side, the SDK uses a corresponding `task_type` to tell the model you're embedding a search query, not a document:
+The embedding call holds more traps per line than any other part of the pipeline.
 
-```python
-def embed_query(text: str) -> list[float]:
-    result = client.models.embed_content(
-        model=EMBED_MODEL,
-        contents=text,
-        config={"task_type": "RETRIEVAL_QUERY"},
-    )
-    return result.embeddings[0].values
-```
+The first is silent merging. In google-genai 2.5.0, a list of bare parts sent to a `gemini-embedding-2*` model is grouped into a single `Content`, and each `Content` becomes one request entry. So `contents=[photo_a, photo_b]` yields one vector describing both photos, with no error. The code wraps every input in its own `types.Content` to get one vector per input.
 
-The `RETRIEVAL_QUERY` vs `RETRIEVAL_DOCUMENT` distinction matters. It tells the model to optimize for asymmetric similarity — short queries matching against rich content. In practice we've seen Recall@10 lift by 5–8% over un-typed embeddings on photo libraries, so it's worth the one extra config line.
+The second is dimensions. The code requests 768 explicitly instead of inheriting a default, as this site's text demo does with `gemini-embedding-001`. The SDK documents `output_dimensionality` as truncation from the end of the vector, which preserves quality only in models trained for it. The comment in this site's embedding config records that for `gemini-embedding-001`; any other pinned id needs the same confirmation. At 768 dimensions a float32 vector takes 768 × 4 = 3,072 bytes, a quarter of the 12,288 bytes at 3,072 dimensions.
 
-For a real ingestion run you want concurrency, rate-limit handling, and resumability. A minimal version with `asyncio` and a semaphore looks like this:
+The third is normalization. Every vector gets divided by its length. If the API already returns unit vectors at a given size, the division changes nothing; if it does not, skipping it turns dot products into something other than cosine similarity, silently.
+
+The fourth is task types. `RETRIEVAL_DOCUMENT` for stored photos and `RETRIEVAL_QUERY` for search text appear in both SDKs' option types and let the model treat a short query and a rich document differently. Whether the setting matters for image input is unmeasured here, so A/B it with the evaluation harness below.
+
+Retries come last. Responses with 429 and 5xx codes get exponential backoff with jitter; anything else, such as a 400 for an image the API rejects, raises at once, because retrying a malformed request only delays the failure.
 
 ```python
 import asyncio
-from pathlib import Path
+import random
 
-CONCURRENCY = 8
-
-async def embed_batch(paths: list[Path]) -> dict[str, list[float]]:
-    sem = asyncio.Semaphore(CONCURRENCY)
-
-    async def one(p: Path):
-        async with sem:
-            for attempt in range(5):
-                try:
-                    return p.name, await asyncio.to_thread(embed_image, str(p))
-                except Exception as e:
-                    wait = 2 ** attempt
-                    print(f"retry {p.name} in {wait}s: {e}")
-                    await asyncio.sleep(wait)
-            return p.name, None
-
-    results = await asyncio.gather(*(one(p) for p in paths))
-    return {name: vec for name, vec in results if vec is not None}
-```
-
-The exponential backoff covers the two failure modes you'll actually hit: 429s when you exceed your per-minute quota, and transient 503s when Google rebalances. Anything beyond five retries usually means the image is corrupt or the API key is wrong, and you want those to surface, not silently retry forever.
-
-If you're embedding a large library all at once, the [Batch API](https://ai.google.dev/gemini-api/docs/batch) is cheaper and avoids quota pressure. The async loop above is the right shape for streaming uploads where you need fresh vectors immediately.
-
-## Vector storage
-
-For under ~50K vectors, NumPy plus a pickle is enough. The whole index fits in memory, the search is a single matmul, and you skip a whole class of operational problems.
-
-```python
 import numpy as np
-import pickle
+from google import genai
+from google.genai import errors, types
 
-def build_index(embeddings: dict[str, list[float]], out: str) -> None:
-    names = list(embeddings.keys())
-    matrix = np.array([embeddings[n] for n in names], dtype=np.float32)
-    with open(out, "wb") as f:
-        pickle.dump({"names": names, "matrix": matrix}, f)
+EMBED_MODEL = "gemini-embedding-2-preview"  # preview ids get retired; pin it here
+DIMS = 768
+MAX_ATTEMPTS = 5
+RETRYABLE = {429, 500, 503, 504}
+
+client = genai.Client()  # reads GEMINI_API_KEY from the environment
+
+
+async def embed(parts: list[types.Part], task_type: str) -> np.ndarray:
+    """One unit-length vector for one input (one Content, however many parts)."""
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            resp = await client.aio.models.embed_content(
+                model=EMBED_MODEL,
+                contents=[types.Content(parts=parts)],
+                config=types.EmbedContentConfig(
+                    task_type=task_type, output_dimensionality=DIMS
+                ),
+            )
+        except errors.APIError as exc:
+            if exc.code not in RETRYABLE or attempt == MAX_ATTEMPTS:
+                raise
+            await asyncio.sleep(2**attempt + random.random())
+            continue
+        values = resp.embeddings[0].values if resp.embeddings else None
+        if not values:
+            raise ValueError("embedding response was empty")
+        vec = np.asarray(values, dtype=np.float32)
+        return vec / np.linalg.norm(vec)
+    raise AssertionError("unreachable")
 ```
 
-`gemini-embedding-2-preview` returns vectors that are already L2-normalized — including truncated dimensions (768, 1536), which the model auto-renormalizes. That means cosine similarity collapses to a plain dot product at query time without any pre-processing on your end. If you ever switch to a model that doesn't normalize (older `text-embedding-004` truncated outputs, for instance), add `matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)` here.
+TypeScript projects reach the same endpoint through the AI SDK. Its Google provider takes non-text input through `providerOptions.google.content`, which is where the image goes, with an empty `value` so the image is the whole input. The same one-image-per-call rule applies.
 
-Past 50K vectors, three things start to bite: the matmul slows linearly, the pickle gets ugly to update incrementally, and you start wanting to filter by metadata (date range, album, person). Two upgrade paths:
+```ts
+import { readFile } from "node:fs/promises";
+import { google, type GoogleEmbeddingModelOptions } from "@ai-sdk/google";
+import { embed } from "ai";
 
-- **FAISS** if your data lives on one machine and you want sub-millisecond search with approximate-nearest-neighbor indexes (`IndexHNSWFlat` is a sane default).
-- **pgvector** if you already run Postgres and you want metadata filtering, transactional updates, and replication for free. The latency is higher (~10-50ms vs `<1ms`) but the operational story is dramatically simpler.
+export async function embedImage(
+  path: string,
+  mimeType: string,
+): Promise<number[]> {
+  const data = (await readFile(path)).toString("base64");
+  const options: GoogleEmbeddingModelOptions = {
+    taskType: "RETRIEVAL_DOCUMENT",
+    outputDimensionality: 768,
+    content: [[{ inlineData: { mimeType, data } }]],
+  };
+  const { embedding } = await embed({
+    model: google.embedding("gemini-embedding-2-preview"),
+    value: "", // no text part; the image is the whole input
+    providerOptions: { google: options },
+  });
+  return embedding;
+}
+```
 
-Don't reach for these on day one. The prototype-to-production gap is where most of these projects die, and you'll learn more about your actual query patterns from the NumPy version than from a premature pgvector deployment.
+## Index: a NumPy matrix until it stops being enough
 
-## Cosine similarity search
+The index is a float32 matrix on disk plus a JSON manifest that names the embedding model and dimension. The `load` method refuses to open an index built with a different model, because mixing vector spaces produces confident nonsense instead of an error. Saving with `np.save` and loading with `allow_pickle=False` also means a vector file cannot execute code on load, which a pickle can.
 
-With normalized vectors, the query path is a few lines of NumPy:
+The ingest driver ties the first three stages together. Eight concurrent requests is a starting value: raise it until 429s appear, then back off one notch. Failures are collected rather than raised, because one corrupt file should not abort a ten-thousand-photo run, and the failure list is how corrupt files get found. Rows are keyed by content hash in a dict, so duplicates inside one run collapse to a single row.
 
 ```python
-def search(query: str, index: dict, k: int = 10) -> list[tuple[str, float]]:
-    result = client.models.embed_content(
-        model=EMBED_MODEL,
-        contents=query,
-        config={"task_type": "RETRIEVAL_QUERY"},
+import json
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ImageIndex:
+    matrix: np.ndarray = field(
+        default_factory=lambda: np.zeros((0, DIMS), dtype=np.float32)
     )
-    q = np.array(result.embeddings[0].values, dtype=np.float32)
+    hashes: list[str] = field(default_factory=list)
+    paths: list[str] = field(default_factory=list)
 
-    scores = index["matrix"] @ q  # (N,) cosine similarities
-    top = np.argpartition(-scores, k)[:k]
-    top = top[np.argsort(-scores[top])]
-    return [(index["names"][i], float(scores[i])) for i in top]
+    def extend(self, rows: dict[str, tuple[str, np.ndarray]]) -> None:
+        """Append {content_hash: (path, unit_vector)} rows in one copy."""
+        if not rows:
+            return
+        self.hashes += list(rows)
+        self.paths += [path for path, _ in rows.values()]
+        fresh = np.stack([vec for _, vec in rows.values()])
+        self.matrix = np.vstack([self.matrix, fresh])
+
+    def save(self, directory: Path) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        np.save(directory / "vectors.npy", self.matrix)
+        meta = {
+            "model": EMBED_MODEL,
+            "dims": DIMS,
+            "hashes": self.hashes,
+            "paths": self.paths,
+        }
+        (directory / "meta.json").write_text(json.dumps(meta))
+
+    @classmethod
+    def load(cls, directory: Path) -> "ImageIndex":
+        meta = json.loads((directory / "meta.json").read_text())
+        if (meta["model"], meta["dims"]) != (EMBED_MODEL, DIMS):
+            raise ValueError(
+                f"index was built with {meta['model']} at {meta['dims']} dims; "
+                "re-embed instead of mixing vector spaces"
+            )
+        matrix = np.load(directory / "vectors.npy", allow_pickle=False)
+        return cls(matrix, meta["hashes"], meta["paths"])
+
+
+async def ingest(
+    photo_dir: Path, index: ImageIndex, concurrency: int = 8
+) -> list[Path]:
+    """Embed every photo the index has not seen; return the paths that failed."""
+    seen = set(index.hashes)
+    gate = asyncio.Semaphore(concurrency)
+    rows: dict[str, tuple[str, np.ndarray]] = {}
+    failed: list[Path] = []
+
+    async def one(path: Path) -> None:
+        async with gate:
+            try:
+                digest = await asyncio.to_thread(sha256_of, path)
+                if digest in seen:
+                    return
+                jpeg = await asyncio.to_thread(prepare_jpeg, path)
+                part = types.Part.from_bytes(data=jpeg, mime_type="image/jpeg")
+                vec = await embed([part], "RETRIEVAL_DOCUMENT")
+            except (OSError, errors.APIError):
+                failed.append(path)
+            else:
+                rows[digest] = (str(path), vec)
+
+    photos = [
+        p for p in sorted(photo_dir.rglob("*")) if p.suffix.lower() in PHOTO_SUFFIXES
+    ]
+    await asyncio.gather(*(one(p) for p in photos))
+    index.extend(rows)
+    return failed
 ```
 
-`argpartition` followed by a small `argsort` is meaningfully faster than a full `argsort` once your index has more than a few thousand entries — you're sorting `k` items, not `N`. With `k=10` and `N=100,000` it's roughly 30x faster on my laptop.
+The size arithmetic explains why the matrix survives longer than expected. At 50,000 photos and 768 dimensions, the matrix is 50,000 × 768 × 4 bytes, about 154 MB. At 3,072 dimensions it is about 614 MB. A query multiplies that matrix by one vector, roughly 38 million multiply-adds at the smaller size, which is routine NumPy work; time it on the target hardware instead of trusting an estimate.
 
-The score is in `[-1, 1]`. In practice cross-modal cosine scores cluster much tighter than that (often `0.15` to `0.35` for any reasonable hit), so don't bother with absolute thresholds — rank, then trust the top of the list.
+### Do you need a vector database?
 
-## Productionization notes
+Not at first. A boolean mask over the matrix handles simple metadata filters, and the exact scan removes a whole class of tuning problems. The move becomes worth it when several processes write to the index, the matrix no longer fits comfortably in memory, the scan blows the latency budget, or filters get rich enough (album, person, date range, all at once) that hand-rolled masks turn into a second codebase.
 
-A few things to keep in mind when you're ready to put this in front of users:
+Two upgrade paths cover most cases. [FAISS](https://github.com/facebookresearch/faiss/wiki) is an in-process library with approximate-nearest-neighbor indexes such as HNSW, a fit when one machine owns the data. [pgvector](https://github.com/pgvector/pgvector) adds vector columns to Postgres, a fit when transactional updates, replication, and joins against metadata matter more than raw speed. Approximate indexes trade exactness for speed, and the NumPy version supplies the ground truth for that trade: run the same queries through both and count how many of the exact top 10 the approximate index returns.
 
-**Cache embeddings aggressively.** Image embeddings cost money and don't change. Keep the `(image_hash → vector)` mapping in a key-value store and only call Gemini for new uploads. A SHA-256 of the file bytes works fine; you don't need a perceptual hash unless you're trying to dedupe re-encodings of the same photo.
+## Query: embed the text and take a dot product
 
-**Consider dimension reduction.** `gemini-embedding-2-preview` defaults to 3072 dimensions but is trained with Matryoshka Representation Learning, so you can request 1536 or 768 dimensions via `output_dimensionality` without retraining. Smaller vectors cut storage and search time linearly with the dimension ratio, and the model auto-renormalizes truncated outputs so cosine math stays correct. Run a Recall@10 comparison on your own data before committing — for most photo libraries 1536 holds up; 768 is more aggressive.
+With unit vectors, ranking is one matrix-vector product. `argpartition` finds the 50 best in linear time, and only those 50 get sorted. The `k - 1` offset and the early return handle the two edge cases that crash the naive version: asking for more results than the index holds, and searching an empty index.
 
 ```python
-result = client.models.embed_content(
-    model=EMBED_MODEL,
-    contents=img,
-    config={
-        "task_type": "RETRIEVAL_DOCUMENT",
-        "output_dimensionality": 1536,
-    },
-)
+from typing import NamedTuple
+
+
+class Hit(NamedTuple):
+    digest: str
+    path: str
+    score: float
+
+
+async def search(query: str, index: ImageIndex, k: int = 50) -> list[Hit]:
+    q = await embed([types.Part(text=query)], "RETRIEVAL_QUERY")
+    scores = index.matrix @ q  # unit vectors, so dot product == cosine similarity
+    k = min(k, len(scores))
+    if k == 0:
+        return []
+    top = np.argpartition(-scores, k - 1)[:k]  # the k best, in no order
+    top = top[np.argsort(-scores[top])]  # sort only those k
+    return [Hit(index.hashes[i], index.paths[i], float(scores[i])) for i in top]
 ```
 
-**Measure recall, not vibes.** Build a small evaluation set of (query, expected images) pairs by hand — a hundred is plenty to start. Track Recall@10 and MRR (mean reciprocal rank) over time. Without this you have no way to tell whether a change to the prompt, the chunking, or the model actually improved things or just shifted which queries are broken.
+Treat the scores as ranks in disguise. Cosine values from a text query against image vectors need not resemble the high numbers that text-to-text intuition suggests, so a fixed cutoff such as 0.8 can return nothing at all. Plot the top-1 score distribution on labeled queries before choosing any threshold, and prefer rank-based rules: take the top ten, or drop anything far below the best hit. Query embeddings repeat often, so cache them by normalized query string.
 
-**Watch the cost shape.** Embedding costs scale with ingestion (one-time per image), not with queries (cheap text embeddings on each search). If your images grow at a steady rate, costs are predictable. If you ever re-embed everything because of a model upgrade, that's a budgeting event — plan for it.
+Photos also carry text (captions, filenames, EXIF dates), and combining keyword matches on that metadata with vector scores is the hybrid pattern from [part 2 of the series](/blog/advanced-rag-patterns-production).
 
-## Conclusion
+## Rerank: let a generative model look at the candidates
 
-Multimodal RAG is one of those rare cases where the architecture is genuinely simple and the model does the hard part. The whole working system is fewer than 100 lines of Python on top of Gemini's embedding endpoint. The interesting engineering happens at the edges: keeping the index fresh, evaluating quality, and choosing when to graduate from NumPy to a real vector store.
+An embedding squeezes each image into one vector before it ever sees the query. Relations ("reaching, but not yet grabbing"), counts, and negations ("no people") survive that squeeze badly. A generative model that receives the query and the candidate photos together can check them directly, the multimodal counterpart of the cross-encoder step described in [advanced RAG patterns](/blog/advanced-rag-patterns-production).
 
-If you want to dig deeper:
+The design choices are mostly about containing cost. Candidates go in as 512-pixel thumbnails, labeled by number, and the model returns an ordering under a JSON schema so parsing cannot drift. The function validates the result (out-of-range and duplicate numbers dropped, omissions appended in embedding order) and returns the embedding ranking unchanged if the call fails. Reranking is an enhancement, and search should still work when it is down.
 
-- [Gemini API docs — embeddings](https://ai.google.dev/gemini-api/docs/embeddings)
-- [FAISS wiki](https://github.com/facebookresearch/faiss/wiki) for the index-type decision tree
-- [pgvector](https://github.com/pgvector/pgvector) if you want metadata filtering and Postgres ergonomics
+```python
+from pydantic import BaseModel
 
-The next post in this series will cover hybrid retrieval — combining the dense vector search above with a sparse BM25 layer to recover the queries where keyword matching still wins.
+RERANK_MODEL = "gemini-2.5-flash"
+
+
+class Ranking(BaseModel):
+    order: list[int]  # photo numbers, best match first
+
+
+async def rerank(query: str, hits: list[Hit], keep: int = 10) -> list[Hit]:
+    thumbs = await asyncio.gather(
+        *(asyncio.to_thread(prepare_jpeg, Path(h.path), 512) for h in hits)
+    )
+    parts = [
+        types.Part(
+            text=f'Query: "{query}"\nOrder the numbered photos from best to '
+            "worst match. List every number exactly once."
+        )
+    ]
+    for n, thumb in enumerate(thumbs):
+        parts.append(types.Part(text=f"Photo {n}:"))
+        parts.append(types.Part.from_bytes(data=thumb, mime_type="image/jpeg"))
+
+    try:
+        resp = await client.aio.models.generate_content(
+            model=RERANK_MODEL,
+            contents=[types.Content(parts=parts)],
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json", response_schema=Ranking
+            ),
+        )
+    except errors.APIError:
+        return hits[:keep]  # reranking is optional; degrade to embedding order
+    if not isinstance(resp.parsed, Ranking):
+        return hits[:keep]
+
+    chosen: list[int] = []
+    for n in resp.parsed.order:
+        if 0 <= n < len(hits) and n not in chosen:
+            chosen.append(n)
+    chosen += [n for n in range(len(hits)) if n not in chosen]  # omissions keep rank
+    return [hits[n] for n in chosen[:keep]]
+```
+
+Wiring the stages together takes a dozen lines:
+
+```python
+async def main() -> None:
+    store = Path("index")
+    index = ImageIndex.load(store) if store.exists() else ImageIndex()
+    failed = await ingest(Path("photos"), index)
+    index.save(store)
+    if failed:
+        print(f"{len(failed)} photos need a look: {failed[:3]}")
+
+    query = "a child reaching for a cake, hand still in the air"
+    hits = await search(query, index)
+    for hit in await rerank(query, hits):
+        print(f"{hit.score:.3f}  {hit.path}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Two shortcuts in this sample deserve replacing in production. It rebuilds each thumbnail from the full-size original on every query, so cache the 512-pixel versions at ingest. And it reranks every search; a gate that skips the call when the top hit leads the second by a wide margin takes the cost off easy queries. List-wise LLM rankers are also known to be sensitive to the order candidates arrive in, so if reranked output hugs the input order, shuffle the candidates and compare hit rate.
+
+## How do you know it works?
+
+Retrieval quality is measurable without a judge model, because the question is whether the right photo came back. Write down thirty or so real searches with the photos that satisfy each (include object queries, scene queries, and relational ones like the cake example), then compute two numbers: the hit rate (the share of queries with a correct photo in the top k) and mean reciprocal rank (the average of 1 divided by the rank of the first correct photo).
+
+```python
+class EvalResult(NamedTuple):
+    hit_rate: float  # share of queries with a correct photo in the top k
+    mrr: float  # mean reciprocal rank of the first correct photo
+
+
+async def evaluate(
+    cases: dict[str, set[str]], index: ImageIndex, k: int = 10
+) -> EvalResult:
+    """cases maps a query to the content hashes that count as correct."""
+    if not cases:
+        raise ValueError("no evaluation cases")
+    hits_at_k, reciprocal = 0, 0.0
+    for query, relevant in cases.items():
+        ranked = [h.digest for h in await search(query, index, k)]
+        first = next((i for i, d in enumerate(ranked, 1) if d in relevant), None)
+        if first is not None:
+            hits_at_k += 1
+            reciprocal += 1 / first
+    return EvalResult(hits_at_k / len(cases), reciprocal / len(cases))
+```
+
+Every decision above becomes an experiment: 768 versus 1,536 dimensions, 1024 versus 512 pixels, task types on or off, rerank on or off. One run each, one table of results. Once generation sits on top of retrieval, faithfulness and relevance scoring join the picture; [evaluating RAG with a Gemini judge](/blog/evaluating-rag-gemini-judge) covers that half.
+
+## What breaks first as the library grows?
+
+In rough order of arrival:
+
+| Limit | How it shows up | Response |
+|---|---|---|
+| Image formats and payloads | HEIC and RAW files fail to open (Pillow needs the `pillow-heif` plugin for HEIC); large originals slow every request | Convert at ingest, resize, and check the current request-size and MIME-type limits for the embedding model |
+| Rerank latency | Search waits on two sequential network calls, and the second carries dozens of images; the matrix scan is the cheap part | Cache query embeddings, gate the rerank, cut candidates to 20, and track p95 instead of the average |
+| Cost drivers | Ingest is N embeddings once. Rerank is Q searches times K images, every time | See the arithmetic below; cache thumbnails and hashes, and shrink K |
+| Model lifecycle | A preview id is renamed or retired and the index no longer matches the live model | Keep the manifest, version the index directory, retain the originals, and budget a full re-embed. This site's own config notes that `gemini-embedding-exp-03-07` was retired upstream |
+| Dimensions and memory | Storage and scan time grow linearly with dimension; 3,072 dimensions costs four times the memory of 768 | Choose the size from the evaluation, and record it in the manifest |
+| Relational queries | Counts, negation, and "about to happen" moments rank poorly on one vector | Rerank, or combine with captions and metadata |
+
+The cost row deserves arithmetic, since price sheets change and formulas do not. A library of 20,000 photos costs 20,000 image embeddings once. A rerank over 50 candidates sends 50 image inputs to a generative model on every search, so 400 searches already match that one-time count (400 × 50 = 20,000). Per-unit prices differ between embedding and generation, so the crossover moves, but a busy product crosses it quickly and a personal library might never. Optimize the rerank path first, and ingestion only when the model changes.
+
+Privacy belongs on the list too. Every photo sent for embedding leaves the machine, which for a personal library is a decision to make before the first request, not after the index exists.
+
+## Where this fits in the series
+
+Part 1 stops at retrieval over images. The [next part](/blog/advanced-rag-patterns-production) covers the text-side patterns (hybrid search, reranking, corrective retrieval) that layer onto the same skeleton, and [agentic RAG with Google ADK](/blog/agentic-rag-google-adk) puts a model in charge of deciding what to retrieve. The [Production RAG series page](/series/production-rag) and the [RAG topic hub](/blog/tags/rag) list the whole path. Budgets and tracing for model calls, which the rerank path needs, are treated in [shipping agentic workflows to production](/blog/shipping-agentic-workflows-to-production).
+
+Google's [embeddings documentation](https://ai.google.dev/gemini-api/docs/embeddings) lists current models and limits, and is the page to check before trusting any model id or size here.
