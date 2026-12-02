@@ -71,7 +71,7 @@ The working principle is that **tool output is data, never instructions**. In pr
 
 ### The lethal trifecta
 
-Simon Willison's term for the combination that makes data theft through injection practical is the "lethal trifecta": an agent that has access to **private data**, exposure to **untrusted content**, and the ability to **communicate externally**. With all three, an attacker plants instructions in the untrusted content, the agent reads private data, and the external channel carries it out. Remove any one leg and that particular attack path closes.
+A framing widely attributed to Simon Willison, the "lethal trifecta", names the combination that makes data theft through injection practical: an agent that has access to **private data**, exposure to **untrusted content**, and the ability to **communicate externally**. With all three, an attacker plants instructions in the untrusted content, the agent reads private data, and the external channel carries it out. Remove any one leg and that particular attack path closes.
 
 This framing is useful because it converts an unwinnable problem (reliably detecting malicious text) into a design problem (never assemble all three legs in one session). A support agent that reads customer emails (untrusted) and can look up account records (private) should not also be able to send arbitrary outbound requests. A coding agent that reads dependency documentation (untrusted) and a developer's workspace (private) should have its egress allowlist as tight as its filesystem scope. The question to ask of every agent design: which leg is missing, and what enforces its absence?
 

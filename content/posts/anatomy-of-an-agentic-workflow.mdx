@@ -169,7 +169,7 @@ When an agent misbehaves, the reflex is to blame the model and reach for a bette
 - **State held only in the transcript.** A restart erases the plan, and the agent begins again with confidence and no memory.
 - **No trace.** Without a recorded sequence of calls, arguments, and results, debugging is conjecture.
 
-The pattern is consistent: the model made a locally reasonable decision on the information it was given, and the harness gave it bad information, no brakes, or no safety net. Upgrading the model hides these defects; it does not remove them. The diagnostic discipline is to read the trajectory first, classify each failure as model, tool, state, or stop-condition, and fix the cheapest layer that explains it. Part 4 of the series builds that discipline into an evaluation practice.
+The pattern is consistent: the model made a locally reasonable decision on the information it was given, and the harness gave it bad information, no brakes, or no safety net. Upgrading the model hides these defects; it does not remove them. The diagnostic discipline is to read the trajectory first, classify each failure as model, tool, state, or stop-condition, and fix the cheapest layer that explains it. [Part 4 of the series](/blog/evaluating-agent-trajectories) builds that discipline into an evaluation practice.
 
 ## When not to use an agent
 
