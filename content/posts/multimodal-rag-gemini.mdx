@@ -290,7 +290,7 @@ Photos also carry text (captions, filenames, EXIF dates), and combining keyword 
 
 ## Rerank: let a generative model look at the candidates
 
-An embedding squeezes each image into one vector before it ever sees the query. Relations ("reaching, but not yet grabbing"), counts, and negations ("no people") survive that squeeze badly. A generative model that receives the query and the candidate photos together can check them directly, the multimodal counterpart of the cross-encoder step described in [advanced RAG patterns](/blog/advanced-rag-patterns-production).
+An embedding squeezes each image into one vector before it ever sees the query. Relations ("reaching, but not yet grabbing"), counts, and negations ("no people") often survive that squeeze badly. A generative model that receives the query and the candidate photos together can check them directly, the multimodal counterpart of the cross-encoder step described in [advanced RAG patterns](/blog/advanced-rag-patterns-production).
 
 The design choices are mostly about containing cost. Candidates go in as 512-pixel thumbnails, labeled by number, and the model returns an ordering under a JSON schema so parsing cannot drift. The function validates the result (out-of-range and duplicate numbers dropped, omissions appended in embedding order) and returns the embedding ranking unchanged if the call fails. Reranking is an enhancement, and search should still work when it is down.
 
@@ -401,7 +401,7 @@ In rough order of arrival:
 | Cost drivers | Ingest is N embeddings once. Rerank is Q searches times K images, every time | See the arithmetic below; cache thumbnails and hashes, and shrink K |
 | Model lifecycle | A preview id is renamed or retired and the index no longer matches the live model | Keep the manifest, version the index directory, retain the originals, and budget a full re-embed. This site's own config notes that `gemini-embedding-exp-03-07` was retired upstream |
 | Dimensions and memory | Storage and scan time grow linearly with dimension; 3,072 dimensions costs four times the memory of 768 | Choose the size from the evaluation, and record it in the manifest |
-| Relational queries | Counts, negation, and "about to happen" moments rank poorly on one vector | Rerank, or combine with captions and metadata |
+| Relational queries | Counts, negation, and "about to happen" moments tend to rank poorly on one vector | Rerank, or combine with captions and metadata |
 
 The cost row deserves arithmetic, since price sheets change and formulas do not. A library of 20,000 photos costs 20,000 image embeddings once. A rerank over 50 candidates sends 50 image inputs to a generative model on every search, so 400 searches already match that one-time count (400 × 50 = 20,000). Per-unit prices differ between embedding and generation, so the crossover moves, but a busy product crosses it quickly and a personal library might never. Optimize the rerank path first, and ingestion only when the model changes.
 
