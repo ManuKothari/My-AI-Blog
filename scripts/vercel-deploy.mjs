@@ -86,17 +86,23 @@ function jsonStrings(value, out) {
   }
 }
 
-/** Extracts the unique path-like strings from a JSON or plain-text listing, in order of appearance. */
+/**
+ * Extracts the unique path-like strings from the `files` array of the dry-run
+ * JSON, in order of appearance. Sibling sections (`ignored`, `directories`,
+ * `largestFiles`) describe files that are excluded or merely summarized, so
+ * they are never scanned.
+ * @throws {Error} when the output is not JSON or has no `files` array: an upload that cannot be inspected must not ship.
+ */
 export function extractPaths(output) {
-  let candidates = [];
+  let files;
   try {
-    jsonStrings(JSON.parse(output), candidates);
+    files = JSON.parse(output)?.files;
   } catch {
-    candidates = output
-      .split(/\s+/)
-      .filter((token) => !token.includes("://"))
-      .map((token) => token.replace(/^[\s"'`,[\]{}()]+|[\s"'`,:[\]{}()]+$/g, ""));
+    files = undefined;
   }
+  if (!Array.isArray(files)) throw new Error("dry-run output has no parseable files listing");
+  const candidates = [];
+  jsonStrings(files, candidates);
   return [...new Set(candidates.filter(isPathLike).map(normalize))];
 }
 
@@ -187,7 +193,10 @@ async function defaultReadLockfile() {
   }
 }
 
-/** Classifies a dry-run listing into forbidden paths and missing required paths. */
+/**
+ * Classifies a dry-run listing into forbidden paths and missing required paths.
+ * @throws {Error} when the listing has no `files` array (see `extractPaths`).
+ */
 export function findUploadViolations(dryRunOutput) {
   const paths = extractPaths(dryRunOutput);
   const forbidden = paths.filter(isForbidden);
@@ -233,9 +242,16 @@ export async function main(argv, deps = {}) {
     return 1;
   }
 
-  const listing = `${dry.stdout}\n${dry.stderr}`;
-  const { forbidden, missing } = findUploadViolations(listing);
-  const uploaded = extractPaths(listing);
+  let forbidden;
+  let missing;
+  let uploaded;
+  try {
+    ({ forbidden, missing } = findUploadViolations(dry.stdout));
+    uploaded = extractPaths(dry.stdout);
+  } catch (error) {
+    log(`${error.message}; refusing to deploy.`);
+    return 1;
+  }
   let lockfileProblems = [];
   if (uploaded.includes(LOCKFILE)) {
     const lockText = await readLockfile();

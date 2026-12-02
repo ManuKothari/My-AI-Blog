@@ -33,12 +33,37 @@ describe("findUploadViolations", () => {
     expect(findUploadViolations(listing).missing).toEqual(["next.config.ts"]);
   });
 
-  it("tolerates nested JSON and plain-text listings", () => {
-    const nested = JSON.stringify({ a: { b: [{ path: "src/app/layout.tsx" }, { path: ".env.local" }] } });
-    const text = ["Uploading:", "  ./package.json", "  plans/secret-plan.md", "  .vercel/project.json"].join("\n");
+  it("reads the path field of each files entry", () => {
+    const listing = JSON.stringify({ files: [{ path: "src/app/layout.tsx", size: 1, sha: "abc" }, { path: ".env.local", size: 2 }] });
 
-    expect(findUploadViolations(nested).forbidden).toEqual([".env.local"]);
-    expect(findUploadViolations(text).forbidden).toEqual(["plans/secret-plan.md", ".vercel/project.json"]);
+    expect(findUploadViolations(listing).forbidden).toEqual([".env.local"]);
+  });
+
+  it("ignores forbidden names that only appear in the ignored array or other sections", () => {
+    const listing = JSON.stringify({
+      ignored: [".env.local", "nametoken.txt", "tsconfig.tsbuildinfo", ".claude"],
+      largestFiles: [{ path: "plans/big.md" }],
+      directories: [{ path: "scripts" }],
+      files: CLEAN_FILES.map((path) => ({ path })),
+    });
+
+    expect(findUploadViolations(listing)).toEqual({ forbidden: [], missing: [] });
+  });
+
+  it("flags the same names when they appear in files", () => {
+    const names = [".env.local", "nametoken.txt", "tsconfig.tsbuildinfo"];
+    const listing = JSON.stringify({ ignored: names, files: [...CLEAN_FILES, ...names].map((path) => ({ path })) });
+
+    expect(findUploadViolations(listing).forbidden).toEqual(names);
+  });
+
+  it.each([
+    ["an empty listing", ""],
+    ["plain text", "Uploading:\n  ./package.json\n  plans/secret-plan.md"],
+    ["JSON without files", JSON.stringify({ ignored: [".env.local"], fileCount: 3 })],
+    ["a non-array files value", JSON.stringify({ files: "package.json" })],
+  ])("fails closed on %s", (_name, listing) => {
+    expect(() => findUploadViolations(listing)).toThrow(/files/);
   });
 
   it("flags every forbidden pattern", () => {
@@ -98,8 +123,8 @@ describe("findUploadViolations", () => {
     expect(findUploadViolations(CLEAN_JSON)).toEqual({ forbidden: [], missing: [] });
   });
 
-  it("fails an empty listing through the required paths", () => {
-    expect(findUploadViolations("").missing).toEqual([
+  it("reports every required path as missing from an empty files array", () => {
+    expect(findUploadViolations(JSON.stringify({ files: [] })).missing).toEqual([
       "package.json",
       "package-lock.json",
       "next.config.ts",
@@ -299,6 +324,32 @@ describe("main", () => {
     expect(calls.flatMap((c) => c.args)).not.toContain("--prod");
     expect(lines.join("\n")).toContain("nametoken.txt");
     expect(lines.at(-1)).toBe("Upload check: 7 files, 1 forbidden, 0 missing");
+  });
+
+  it("an ignored array with forbidden names does not block the deploy check", async () => {
+    const listing = JSON.stringify({ ignored: [".env.local", "nametoken.txt"], files: CLEAN_FILES.map((path) => ({ path })) });
+    const { run } = fakeRunner([ok(listing)]);
+
+    const code = await main(["--check", "--project", "p"], { run, log: vi.fn(), readLockfile });
+
+    expect(code).toBe(0);
+  });
+
+  it("a dry run without a files listing fails closed without a production deploy", async () => {
+    const { run, calls } = fakeRunner([ok(JSON.stringify({ ignored: [] })), ok("https://x.vercel.app")]);
+    const lines: string[] = [];
+
+    const code = await main(["--project", "p"], { run, log: (l: string) => lines.push(l), readLockfile });
+
+    expect(code).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(lines.join("\n")).toMatch(/files/);
+  });
+
+  it("stderr noise never contributes paths", async () => {
+    const { run } = fakeRunner([{ code: 0, stdout: CLEAN_JSON, stderr: "reading .env.local plans/x.md" }]);
+
+    expect(await main(["--check", "--project", "p"], { run, log: vi.fn(), readLockfile })).toBe(0);
   });
 
   it("a failing dry run fails closed", async () => {
