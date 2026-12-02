@@ -13,7 +13,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "audit:site": "node scripts/audit-site.mjs"
+    "audit:site": "node scripts/audit-site.mjs",
+    "audit:images": "node scripts/scan-image-metadata.mjs"
   },
   "dependencies": {
     "@ai-sdk/google": "^3.0.75",

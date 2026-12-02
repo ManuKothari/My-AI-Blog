@@ -34,3 +34,5 @@ npm run audit:site -- --path /blog/tags --exact
 ```
 
 Flags: `--base URL` (server to crawl, default `http://localhost:3000`), `--origin URL` (expected canonical origin, default `https://manukothari.com`), `--path PREFIX`, `--exact`, `--report-only`. The run ends with `Audited N URLs: M violations` and exits 1 on any violation unless `--report-only` is set.
+
+`npm run audit:images` fails when any image under `public/`, `src/`, or `content/` carries EXIF or XMP GPS metadata, and `npm run deploy` runs it first.
