@@ -7,7 +7,7 @@
  */
 import { promises as fsPromises } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { runIfMain } from "./lib/run-cli.mjs";
 
 /** Directories that the deployment allowlist re-includes. */
 export const SCAN_ROOTS = ["public", "src", "content"];
@@ -231,14 +231,4 @@ export async function main(argv, deps = {}) {
   return findings.length > 0 ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.argv.slice(2)).then(
-    (code) => {
-      process.exitCode = code;
-    },
-    (error) => {
-      console.error(error instanceof Error ? error.message : String(error));
-      process.exitCode = 1;
-    },
-  );
-}
+runIfMain(import.meta.url, main);

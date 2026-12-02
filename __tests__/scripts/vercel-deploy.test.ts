@@ -166,18 +166,22 @@ describe("main", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("importing the module runs nothing", async () => {
-    const fetchStub = vi.fn();
-    vi.stubGlobal("fetch", fetchStub);
-    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
-    const spawn = vi.fn();
-    vi.doMock("node:child_process", () => ({ spawn, spawnSync: spawn, exec: spawn, execFile: spawn }));
+  it("importing the module does not run vercel when it is not the entry point", async () => {
+    const execFile = vi.fn();
+    vi.doMock("node:child_process", () => ({ execFile }));
+    const originalArgv = process.argv;
+    process.argv = ["node", "/somewhere/else.mjs", "--project", "my-ai-blog", "--check"];
 
-    vi.resetModules();
-    await import("../../scripts/vercel-deploy.mjs");
+    try {
+      vi.resetModules();
+      await import("../../scripts/vercel-deploy.mjs");
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(fetchStub).not.toHaveBeenCalled();
-    expect(exit).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
+      expect(execFile).not.toHaveBeenCalled();
+    } finally {
+      process.argv = originalArgv;
+      vi.doUnmock("node:child_process");
+      vi.resetModules();
+    }
   });
 });

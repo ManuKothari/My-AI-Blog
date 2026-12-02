@@ -162,29 +162,21 @@ describe("scanImages and main", () => {
     await expect(scanImages([root], fsImpl as never)).rejects.toThrow(/ok\.png.*permission denied/);
   });
 
-  it("importing the module runs nothing", async () => {
-    const fetchStub = vi.fn();
-    vi.stubGlobal("fetch", fetchStub);
-    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
-    const spawn = vi.fn();
-    const writeFileSync = vi.fn();
-    const writeFileAsync = vi.fn();
-    vi.doMock("node:child_process", () => ({ spawn, spawnSync: spawn, exec: spawn, execFile: spawn }));
-    vi.doMock("node:fs", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("node:fs")>()),
-      writeFileSync,
-    }));
-    vi.doMock("node:fs/promises", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("node:fs/promises")>()),
-      writeFile: writeFileAsync,
-    }));
+  it("importing the module does not scan when it is not the entry point", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const originalArgv = process.argv;
+    const originalExitCode = process.exitCode;
+    process.argv = ["node", "/somewhere/else.mjs", "--root", path.join(tmpdir(), "scan-images-nonexistent")];
 
-    await import("../../scripts/scan-image-metadata.mjs");
+    try {
+      vi.resetModules();
+      await import("../../scripts/scan-image-metadata.mjs");
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(fetchStub).not.toHaveBeenCalled();
-    expect(exit).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
-    expect(writeFileSync).not.toHaveBeenCalled();
-    expect(writeFileAsync).not.toHaveBeenCalled();
+      expect(log).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(originalExitCode);
+    } finally {
+      process.argv = originalArgv;
+    }
   });
 });

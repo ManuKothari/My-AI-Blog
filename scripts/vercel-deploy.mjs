@@ -9,7 +9,7 @@
  * never file contents. All effects sit behind the `deps` argument of `main`.
  */
 import { execFile } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { runIfMain } from "./lib/run-cli.mjs";
 
 /** Names or directories that must never appear in the upload listing. */
 export const FORBIDDEN_PATTERNS = [
@@ -169,14 +169,4 @@ export async function main(argv, deps = {}) {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.argv.slice(2)).then(
-    (code) => {
-      process.exitCode = code;
-    },
-    (error) => {
-      console.error(error instanceof Error ? error.message : String(error));
-      process.exitCode = 1;
-    },
-  );
-}
+runIfMain(import.meta.url, main);

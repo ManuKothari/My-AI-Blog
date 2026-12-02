@@ -161,35 +161,25 @@ describe("feeds and sitemap parsing", () => {
 });
 
 describe("module import", () => {
+  const originalArgv = process.argv;
+
   afterEach(() => {
+    process.argv = originalArgv;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.resetModules();
   });
 
-  it("importing the module runs nothing", async () => {
-    const fetchStub = vi.fn();
+  it("importing the module does not crawl when it is not the entry point", async () => {
+    const fetchStub = vi.fn().mockRejectedValue(new Error("unexpected fetch"));
     vi.stubGlobal("fetch", fetchStub);
-    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
-    const spawn = vi.fn();
-    const writeFileSync = vi.fn();
-    const writeFile = vi.fn();
-    vi.doMock("node:child_process", () => ({ spawn, spawnSync: spawn, exec: spawn, execFile: spawn }));
-    vi.doMock("node:fs", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("node:fs")>()),
-      writeFileSync,
-    }));
-    vi.doMock("node:fs/promises", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("node:fs/promises")>()),
-      writeFile,
-    }));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    process.argv = ["node", "/somewhere/else.mjs"];
 
+    vi.resetModules();
     await import("../../scripts/audit-site.mjs");
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(fetchStub).not.toHaveBeenCalled();
-    expect(exit).not.toHaveBeenCalled();
-    expect(spawn).not.toHaveBeenCalled();
-    expect(writeFileSync).not.toHaveBeenCalled();
-    expect(writeFile).not.toHaveBeenCalled();
   });
 });

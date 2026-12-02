@@ -7,7 +7,7 @@
  * Pure checkers are named exports; `main` receives its effects and runs only
  * when the file is executed directly.
  */
-import { pathToFileURL } from "node:url";
+import { runIfMain } from "./lib/run-cli.mjs";
 
 const DEFAULT_BASE = "http://localhost:3000";
 const DEFAULT_ORIGIN = "https://manukothari.com";
@@ -356,14 +356,4 @@ export async function main(argv, deps = {}) {
   return violations.length > 0 && !opts.reportOnly ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.argv.slice(2)).then(
-    (code) => {
-      process.exitCode = code;
-    },
-    (error) => {
-      console.error(error instanceof Error ? error.message : String(error));
-      process.exitCode = 1;
-    },
-  );
-}
+runIfMain(import.meta.url, main);
