@@ -60,6 +60,34 @@ describe("findUploadViolations", () => {
     expect(result.forbidden).toEqual(forbidden);
   });
 
+  it.each([
+    "nametoken.txt.bak",
+    "public/nametoken.txt~",
+    "NameToken.txt",
+    ".ENV",
+    "public/.Env",
+    "Plans/x.md",
+    "src/Scripts/a.mjs",
+    "TSCONFIG.TSBUILDINFO",
+  ])("flags the case or suffix variant %s", (variant) => {
+    const listing = JSON.stringify({ files: [...CLEAN_FILES, variant] });
+
+    expect(findUploadViolations(listing).forbidden).toEqual([variant]);
+  });
+
+  it("keeps legitimate files that merely resemble secrets", () => {
+    const legit = [
+      "public/images/photo.jpg",
+      "src/app/layout.tsx",
+      "content/posts/my-post.mdx",
+      "package-lock.json",
+      "package.json",
+      "public/environment.svg",
+    ];
+
+    expect(findUploadViolations(JSON.stringify({ files: [...CLEAN_FILES, ...legit] })).forbidden).toEqual([]);
+  });
+
   it("permits the lockfile in the listing", () => {
     const listing = JSON.stringify({ files: [...CLEAN_FILES, "package-lock.json"] });
 

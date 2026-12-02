@@ -13,14 +13,16 @@ import { readFile } from "node:fs/promises";
 import { runIfMain } from "./lib/run-cli.mjs";
 
 /**
- * Names or directories that must never appear in the upload listing. A
- * trailing `/` matches a directory at any depth, a leading or trailing `*`
- * matches a file-name suffix or prefix, anything else is an exact file name.
+ * Names or directories that must never appear in the upload listing, written
+ * in lowercase (paths are lowercased before matching). A trailing `/` matches
+ * a directory at any depth, a leading or trailing `*` matches a file-name
+ * suffix or prefix, anything else is an exact file name. Secret names are
+ * prefixes so backups and editor leftovers (`nametoken.txt.bak`) match too.
  * `package-lock.json` is deliberately absent: it may ship, but only while it
  * resolves from the public registry (see `findLockfileHosts`).
  */
 export const FORBIDDEN_PATTERNS = [
-  "nametoken.txt",
+  "nametoken*",
   ".env*",
   ".vercel/",
   "plans/",
@@ -112,8 +114,9 @@ function compilePattern(pattern) {
 
 const FORBIDDEN_MATCHERS = FORBIDDEN_PATTERNS.map(compilePattern);
 
+/** Matching is case-insensitive: patterns are lowercase and the path is lowercased first. */
 function isForbidden(file) {
-  const segments = file.split("/");
+  const segments = file.toLowerCase().split("/");
   const name = segments.at(-1);
   const dirs = segments.slice(0, -1);
   return FORBIDDEN_MATCHERS.some((matches) => matches(dirs, name));
