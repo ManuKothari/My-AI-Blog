@@ -1,14 +1,14 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { Analytics } from "@vercel/analytics/next";
 import ThemeProvider from "./components/ThemeProvider";
-import ThemeToggle from "./components/ThemeToggle";
-import SearchDialog from "./components/SearchDialog";
+import SiteHeader from "./components/SiteHeader";
+import CommandPalette from "./components/CommandPalette";
 import ChatBot from "./components/ChatBot";
 import Footer from "./components/Footer";
-import Link from "next/link";
+import { buildPageMetadata, buildVerification } from "@/lib/seo";
+import { absoluteUrl, siteConfig } from "@/lib/site";
 import "./globals.css";
-import "katex/dist/katex.min.css";
 
 // Fonts are vendored so `next build` works offline; the static TTFs beside
 // them are reused by ImageResponse, which cannot read woff2.
@@ -24,34 +24,38 @@ const geistMono = localFont({
   weight: "100 900",
 });
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
-
 export const metadata: Metadata = {
-  metadataBase: new URL(SITE_URL),
-  title: {
-    default: "Manu Kothari — ML Engineer & RAG Specialist",
-    template: "%s — Manu Kothari",
+  ...buildPageMetadata({
+    title: siteConfig.title,
+    description: siteConfig.description,
+    path: "/",
+  }),
+  metadataBase: new URL(siteConfig.url),
+  title: { default: siteConfig.title, template: "%s — Manu Kothari" },
+  applicationName: siteConfig.name,
+  authors: [{ name: siteConfig.name, url: absoluteUrl("/about") }],
+  creator: siteConfig.name,
+  publisher: siteConfig.name,
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
   },
-  description:
-    "Notes on shipping production AI: RAG, multimodal models, and LLM systems.",
-  authors: [{ name: "Manu Kothari", url: "https://github.com/ManuKothari" }],
-  creator: "Manu Kothari",
-  openGraph: {
-    type: "website",
-    siteName: "Manu Kothari",
-    title: "Manu Kothari — ML Engineer & RAG Specialist",
-    description:
-      "Notes on shipping production AI: RAG, multimodal models, and LLM systems.",
-    url: "/",
-  },
-  twitter: {
-    card: "summary_large_image",
-    creator: "@ManuKothari",
-    title: "Manu Kothari — ML Engineer & RAG Specialist",
-    description:
-      "Notes on shipping production AI: RAG, multimodal models, and LLM systems.",
-  },
-  alternates: { canonical: "/" },
+  verification: buildVerification(process.env),
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#0a0a0a" },
+  ],
+  colorScheme: "light dark",
 };
 
 export default function RootLayout({
@@ -62,44 +66,22 @@ export default function RootLayout({
   return (
     <html
       lang="en"
+      suppressHydrationWarning
+      data-scroll-behavior="smooth"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <ThemeProvider>
-          <nav className="max-w-5xl mx-auto w-full px-6 py-4 flex items-center justify-between">
-            <Link href="/" className="font-semibold text-lg">
-              MK
-            </Link>
-            <div className="flex items-center gap-6">
-              <Link
-                href="/blog"
-                className="text-sm text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
-              >
-                Blog
-              </Link>
-              <Link
-                href="/demos"
-                className="text-sm text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
-              >
-                Demos
-              </Link>
-              <Link
-                href="/about"
-                className="text-sm text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
-              >
-                About
-              </Link>
-              <SearchDialog />
-              <a
-                href="/rss.xml"
-                className="text-sm text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
-              >
-                RSS
-              </a>
-              <ThemeToggle />
-            </div>
-          </nav>
-          <div className="flex-1">{children}</div>
+          <a
+            href="#content"
+            className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded focus:bg-accent focus:px-3 focus:py-2 focus:text-accent-contrast"
+          >
+            Skip to content
+          </a>
+          <SiteHeader search={<CommandPalette />} />
+          <div id="content" tabIndex={-1} className="flex-1 outline-none">
+            {children}
+          </div>
           <Footer />
           <ChatBot />
         </ThemeProvider>
