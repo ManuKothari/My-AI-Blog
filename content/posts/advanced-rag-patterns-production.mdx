@@ -1,320 +1,281 @@
 ---
-title: "Beyond Naive RAG: Five Retrieval Patterns That Actually Work in Production"
-description: "A practitioner's guide to advanced retrieval-augmented generation — covering Self-RAG, RAPTOR, hybrid search, re-ranking, and corrective retrieval, with architecture diagrams, code, and references to the papers behind them."
-date: "2026-05-08"
-tags: ["RAG", "Retrieval", "Production", "Architecture", "Tutorial"]
+title: "Advanced RAG Patterns: What Each Fixes and What It Costs"
+description: "Advanced RAG patterns matched to the failure each fixes: hybrid search, reranking, grading, corrective RAG, and RAPTOR, plus costs and when to skip."
+date: "2026-03-31"
+updated: "2026-12-02"
+tags: ["RAG", "Retrieval", "Production", "Architecture", "Reranking", "Tutorial"]
 slug: "advanced-rag-patterns-production"
 series: "Production RAG"
 seriesOrder: 2
 ---
 
-Most RAG tutorials stop at the same place: chunk your documents, embed them, retrieve the top-k, stuff them into a prompt, generate. This is what the literature calls *naive RAG*, and it works surprisingly well for simple factual lookups. But production systems face queries that naive RAG handles poorly — ambiguous questions, multi-hop reasoning, queries where the right answer spans multiple documents, or situations where the retriever confidently returns irrelevant context.
+Advanced RAG patterns earn their place one failure at a time. Hybrid retrieval fixes exact-term misses, a reranker fixes the right document sitting at the wrong rank, a relevance grader keeps plausible distractors out of the prompt, corrective retrieval handles questions the corpus cannot answer, and RAPTOR-style summary trees serve questions about whole documents. Adopt them in that order, measure after each, and skip any pattern whose failure never appears in your logs. The first two cost the least and leave the shape of the system alone.
 
-The research community has published a series of targeted improvements, each addressing a specific failure mode. This post covers five patterns that have proven effective in production, with architecture details, code, and references to the papers behind them.
+A naive pipeline (chunk, embed, take the top k, generate) fails quietly. The model writes fluent prose either way, so a wrong answer reads like a right one, and the only evidence sits in what was retrieved. That makes the retrieval log the most useful artifact in the system and the starting point for this post, part 2 of the [Production RAG series](/series/production-rag).
 
-## The failure modes of naive RAG
+## What does a bad RAG answer look like?
 
-Before the solutions, the problems. Naive RAG fails in predictable ways:
+Five signatures cover the failures that retrieval patterns can fix. Each leaves a tell in the retrieval log, and the tell decides which pattern is worth building.
 
-| Failure mode | Example | Root cause |
-|---|---|---|
-| **Retrieval miss** | Query uses different vocabulary than the document | Embedding models have finite semantic coverage |
-| **Context pollution** | Top-k includes irrelevant chunks that mislead the generator | No quality filter between retriever and generator |
-| **Fragmented context** | Answer requires information from two chunks that aren't adjacent | Fixed-size chunking breaks semantic units |
-| **Abstraction mismatch** | Query asks for a summary; chunks contain details | Chunks are at the wrong level of abstraction |
-| **Staleness** | Documents are outdated; retriever has no fallback | Static knowledge base, no grounding mechanism |
+| Signature | What the reader sees | Tell in the retrieval log | Pattern |
+|---|---|---|---|
+| Exact-term miss | A generic answer, or one about a neighboring product; the error code asked about never appears | A chunk containing the literal string exists but is absent from the top k | Hybrid retrieval |
+| Right document, wrong rank | The answer cites a nearby section instead of the one holding the fact | The gold chunk sits in the top 50 candidates but not the top 5 | Reranking |
+| Distractor in context | Details from a similar but wrong entity bleed in (v2 behavior described as v3) | The top k holds on-topic chunks that do not answer the question | Relevance grading |
+| Confident answer, no source | Fluent, specific, and wrong, about something the corpus never covered | Scores are low or chunks irrelevant, yet generation ran anyway | Corrective retrieval or abstention |
+| Whole-document question, one-paragraph answer | "What are the main risks in this report?" returns one risk | All retrieved chunks come from one section | RAPTOR-style trees |
 
-Each pattern below targets one or more of these failure modes.
+Label fifty real failures by signature before building anything; the counts decide the build order, not the order of this post. A judge model can score context precision and recall at scale, and [evaluating RAG with a Gemini judge](/blog/evaluating-rag-gemini-judge) shows how. One signature is missing on purpose: questions that need a second retrieval informed by the first answer. None of the five patterns fixes those, and the [agentic loop](/blog/agentic-rag-google-adk) exists for them.
 
-## Pattern 1: Hybrid Retrieval with Reciprocal Rank Fusion
+## Hybrid retrieval: when embeddings blur exact terms
 
-**Targets:** Retrieval miss (vocabulary gap)
+Embeddings did not make keyword search obsolete; they made it a specialist. A pipeline without the specialist misses a predictable class of queries: error codes, SKUs, function names, acronyms, rare proper nouns. A dense model tends to place `ERR_4021` near other strings shaped like error codes, while BM25 finds the one chunk containing the literal.
 
-Dense embedding models excel at semantic matching — "canine" retrieves documents about "dog." But they fail on exact terms: product codes, error messages, acronyms, proper nouns. BM25 (sparse retrieval) handles these perfectly but misses paraphrases. The solution is obvious: run both and combine.
-
-**Reciprocal Rank Fusion (RRF)** merges ranked lists from multiple retrievers without requiring score calibration:
+The fix runs both retrievers, takes the top 50 from each, and merges the lists with reciprocal rank fusion. RRF uses ranks only, so scores from two incompatible scales never need calibrating:
 
 $$
 \text{RRF}(d) = \sum_{r \in R} \frac{1}{k + \text{rank}_r(d)}
 $$
 
-where $$R$$ is the set of rankers and $$k$$ is a constant (typically 60) that prevents top-ranked documents from dominating.
+The sum runs over every ranker that returned document d, and k = 60 is the constant from the original paper (Cormack, Clarke, and Büttcher, SIGIR 2009).
 
 ```python
-def reciprocal_rank_fusion(
-    ranked_lists: list[list[str]],
-    k: int = 60,
-) -> list[tuple[str, float]]:
+from typing import NamedTuple
+
+
+class Fused(NamedTuple):
+    doc_id: str
+    score: float
+
+
+def reciprocal_rank_fusion(ranked_lists: list[list[str]], k: int = 60) -> list[Fused]:
+    """Merge ranked lists of document ids; rank 1 is best, k damps the head."""
     scores: dict[str, float] = {}
     for ranked in ranked_lists:
-        for rank, doc_id in enumerate(ranked):
-            scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (k + rank + 1)
-    return sorted(scores.items(), key=lambda x: -x[1])
+        for rank, doc_id in enumerate(ranked, start=1):
+            scores[doc_id] = scores.get(doc_id, 0.0) + 1.0 / (k + rank)
+    fused = [Fused(doc_id, score) for doc_id, score in scores.items()]
+    return sorted(fused, key=lambda hit: hit.score, reverse=True)
 
-# Usage
-dense_results = dense_search(query, top_k=50)
-sparse_results = bm25_search(query, top_k=50)
-fused = reciprocal_rank_fusion([dense_results, sparse_results])
-top_k = [doc_id for doc_id, _ in fused[:10]]
+
+dense = ["a", "b", "c"]  # ids from the vector index, best first
+sparse = ["b", "d", "a"]  # ids from BM25, best first
+print([hit.doc_id for hit in reciprocal_rank_fusion([dense, sparse])])  # b, a, d, c
 ```
 
-In production benchmarks, hybrid retrieval consistently outperforms either dense or sparse alone by 5-15% on recall@10 across diverse query distributions. The gains are largest on mixed workloads where some queries are keyword-heavy and others are semantic.
+Fusion rewards agreement. A document ranked first by one retriever scores 1/61, about 0.0164; a document ranked tenth by both scores 2/70, about 0.0286. Usually that is the right behavior. Occasionally a mediocre chunk that both retrievers find mildly relevant outranks a perfect match only one of them found.
 
-**Google ecosystem:** Vertex AI Search provides hybrid retrieval natively. AlloyDB supports pgvector (dense) alongside full-text search (sparse) in the same query.
+The cost is a second index to build and keep in sync, an analyzer to configure (stemming, and how `snake_case` identifiers tokenize), and two queries per search. Run them in parallel and the added latency is the slower retriever plus a negligible merge. One Postgres database can serve both halves, with pgvector for the dense side and built-in full-text search for the lexical side, although `ts_rank` is not BM25 and fusion hides the difference.
 
-## Pattern 2: RAPTOR — Recursive Abstractive Retrieval
+Skip it when the corpus is conversational prose, queries rarely carry identifiers, and the log shows no exact-term misses.
 
-**Targets:** Abstraction mismatch, fragmented context
+## Reranking: right document, wrong rank
 
-RAPTOR (Sarthi, Abdullah et al., 2024; arXiv:2401.15884) addresses a fundamental limitation of flat chunk indices: when a query asks "what is the overall theme of this document?" and the answer lives nowhere in any single chunk but emerges from the document as a whole.
+Raising k is the usual first reaction to a missed answer, and it is usually the wrong one. If the gold chunk already sits in the top 50, lifting the prompt's k from 5 to 20 does put it in front of the model, along with fifteen more chunks of mixed relevance, a larger bill, and a model that must find the needle itself.
 
-The architecture builds a tree of summaries during ingestion:
+The underlying issue is structural. A bi-encoder, which is what an embedding model is, encodes the query and each chunk separately. That independence makes search over millions of chunks cheap and also caps precision, because the encoder never sees the pair together. A cross-encoder reads query and candidate as one input and scores the pair: sharper, and slower. Hence two stages: retrieve about 50 cheaply, then rerank down to the 5 to 10 that enter the prompt.
 
-```text
-Level 3:  [Document summary]
-              /          \
-Level 2:  [Section A]   [Section B]
-           /    \         /    \
-Level 1: [C1]  [C2]   [C3]   [C4]    ← original chunks
-```
-
-**Ingestion pipeline:**
-1. Chunk the document into leaf nodes
-2. Embed all leaves, cluster them (k-means or hierarchical)
-3. Summarize each cluster using an LLM → these become parent nodes
-4. Repeat recursively until you reach a single root summary
-5. Embed all nodes (leaves + summaries) in the same vector space
+A hosted reranker (Cohere Rerank is one) or an open-weights cross-encoder (BAAI's bge-reranker-v2 family is a common pick) are the dedicated choices, and a general LLM prompted to order passages is the fallback when neither is available. ColBERTv2 (Santhanam et al., 2022) sits between them: token-level "late interaction" scoring that approaches bi-encoder speed, paid for with an index holding a vector per token. The LLM version, which has the same shape as the [image reranker in part 1](/blog/multimodal-rag-gemini), looks like this:
 
 ```python
+from google import genai
+from google.genai import errors, types
+from pydantic import BaseModel
+
+client = genai.Client()  # reads GEMINI_API_KEY from the environment
+SMALL_MODEL = "gemini-2.5-flash"  # a cheap model is enough for rerank and grading
+MAX_CHARS = 800  # per passage; text beyond this is invisible to the model
+
+
+class Ranking(BaseModel):
+    order: list[int]  # passage numbers, most relevant first
+
+
+def number_passages(passages: list[str]) -> str:
+    return "\n\n".join(f"[{i}] {text[:MAX_CHARS]}" for i, text in enumerate(passages))
+
+
+def rerank(query: str, passages: list[str], keep: int = 5) -> list[str]:
+    prompt = (
+        f"Question: {query}\n\nPassages:\n{number_passages(passages)}\n\n"
+        "Order the passage numbers from most to least useful for answering "
+        "the question. List every number exactly once."
+    )
+    try:
+        resp = client.models.generate_content(
+            model=SMALL_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json", response_schema=Ranking
+            ),
+        )
+    except errors.APIError:
+        return passages[:keep]  # fail open to retrieval order
+    if not isinstance(resp.parsed, Ranking):
+        return passages[:keep]
+
+    chosen: list[int] = []
+    for n in resp.parsed.order:
+        if 0 <= n < len(passages) and n not in chosen:
+            chosen.append(n)
+    chosen += [n for n in range(len(passages)) if n not in chosen]
+    return [passages[n] for n in chosen[:keep]]
+```
+
+Every query now pays for one more model call, in series with generation. Dedicated cross-encoders are cheaper per call than LLM prompts, whose cost grows with candidate count times passage length. Two failure modes deserve a test each. A reranker can only reorder what retrieval supplied, so an exact-term miss survives it untouched. And LLM rerankers are sensitive to truncation and to the order candidates arrive in: with `MAX_CHARS = 800`, a relevant sentence in the second half of a long chunk is invisible.
+
+Skip it when the gold chunk already lands in the top 3 on labeled queries, when the latency budget cannot absorb another call, or when the corpus is small enough that the top k covers every plausible candidate.
+
+## Relevance grading: the practical form of Self-RAG
+
+Nothing guarantees that a generator ignores context that does not help. Plausible distractors leak into answers often enough that context precision, one of the metrics in the evaluation post, deserves a place on the dashboard.
+
+Self-RAG (Asai et al., ICLR 2024, [arXiv:2310.11511](https://arxiv.org/abs/2310.11511)) is often described as a prompting technique. It is a training method. A language model is fine-tuned to emit reflection tokens that decide whether to retrieve at all (`Retrieve`), whether a passage is relevant (`IsRel`), whether the output is supported by it (`IsSup`), and whether the response is useful (`IsUse`). Without that fine-tuned model, the published system is unavailable. What teams ship in its place is a cheaper cousin: a separate grading step between retrieval and generation.
+
+The grader sees the question and every candidate at once, then returns the numbers of the passages that contain information the answer needs. One call covers the whole set; grading per chunk multiplies calls by k.
+
+```python
+class Grades(BaseModel):
+    relevant: list[int]  # numbers of passages that help answer the question
+
+
+def grade(question: str, passages: list[str]) -> list[str]:
+    """Keep the passages a grader judges relevant, in one call for the whole set."""
+    prompt = (
+        f"Question: {question}\n\nPassages:\n{number_passages(passages)}\n\n"
+        "Return the numbers of passages that contain information needed to "
+        "answer the question. Omit passages that are merely on the same topic."
+    )
+    resp = client.models.generate_content(
+        model=SMALL_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json", response_schema=Grades
+        ),
+    )
+    if not isinstance(resp.parsed, Grades):
+        raise ValueError("grader returned no parseable verdict")
+    keep = sorted({n for n in resp.parsed.relevant if 0 <= n < len(passages)})
+    return [passages[n] for n in keep]
+```
+
+(The block continues the previous one and reuses its client, constants, and `number_passages` helper.) The grader runs in series, since it gates generation. Its errors are asymmetric: a false negative deletes the one chunk the answer needed, which is worse than a false positive that merely adds noise, so calibrate the grader on labeled queries before trusting it. A grader built on the same model as the generator also tends to share its blind spots. Checking that the finished answer is supported by the context (Self-RAG's `IsSup`) is a separate, later step that this function does not attempt.
+
+Skip it when a reranker plus a score cutoff already gives clean contexts, when k is small enough (three to five) that few distractors can appear, or when queries are narrow enough that off-topic chunks rarely surface.
+
+## Corrective RAG: when the corpus has no answer
+
+A large corpus does not eliminate the no-answer case. Users ask about things nobody wrote down, or things written down and since changed, and a naive pipeline answers from the nearest chunks regardless. Nearest is not the same as relevant.
+
+CRAG (Yan et al., 2024) adds a lightweight evaluator that grades retrieval as correct, ambiguous, or incorrect, then routes. Correct proceeds to generation after each chunk is trimmed to its relevant sentences. Incorrect discards the retrieval and searches the web. Ambiguous combines both. The grader above can play the evaluator, and the router is a few lines:
+
+```python
+from collections.abc import Callable
+
+
+def corrective_context(
+    question: str,
+    retrieve: Callable[[str], list[str]],
+    fallback: Callable[[str], list[str]],
+    min_kept: int = 2,
+) -> list[str]:
+    """Context for the generator: graded retrieval, topped up or replaced."""
+    kept = grade(question, retrieve(question))
+    if len(kept) >= min_kept:
+        return kept  # correct: retrieval is enough
+    if kept:
+        return kept + fallback(question)  # ambiguous: supplement it
+    return fallback(question)  # incorrect: replace it (or [] to abstain)
+```
+
+The `fallback` argument holds most of the design. For public-web questions, Gemini's Google Search grounding is the natural choice, but it is a tool attached to generation rather than a function returning passages, so that branch becomes "answer with the search tool enabled" instead of "append passages". For private corpora, web search may be the wrong fallback entirely: the query leaves your boundary, and the results enter the prompt as untrusted text that needs the same defenses as any tool output (see [guardrails for agents](/blog/guardrails-and-safe-autonomy-for-agents)). A second internal index, or an empty list that forces the generator to say it does not know, is often better. An honest "not found" beats a plausible fabrication, provided the generator prompt handles empty context explicitly.
+
+The costs: a grader call on every query, a search or second retrieval on the fallback path, a three-way branch to test, and a `min_kept` threshold that drifts as the corpus changes. Skip it when abstention is an acceptable outcome, when policy forbids external content, or when the corpus is a closed, stable set such as a product FAQ.
+
+## RAPTOR: summary trees for whole-document questions
+
+No single chunk size answers both "which port does the service listen on" (one sentence) and "what are the main themes of this report" (a hundred pages). Small chunks lose themes; large chunks dilute facts.
+
+RAPTOR (Sarthi et al., 2024) builds a tree at ingestion: cluster the chunks, summarize each cluster with an LLM, embed the summaries, then repeat on the summaries until a single root remains. At query time every node, leaf and summary alike, goes into one index, so a detail question lands on a leaf and a thematic question lands on a summary. The sketch below simplifies the paper, which clusters UMAP-reduced embeddings with Gaussian mixture models so a chunk can belong to several clusters; k-means keeps the code short.
+
+```python
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
 from sklearn.cluster import KMeans
 
-def build_raptor_tree(
+
+@dataclass
+class Node:
+    text: str
+    level: int  # 0 = original chunk, 1 = summary of chunks, 2 = summary of summaries
+    vector: np.ndarray
+
+
+def build_tree(
     chunks: list[str],
-    embed_fn,
-    summarize_fn,
-    max_cluster_size: int = 10,
-) -> list[dict]:
-    nodes = [{"text": c, "level": 0, "embedding": embed_fn(c)} for c in chunks]
-    current_level = nodes
-
-    level = 1
-    while len(current_level) > 1:
-        embeddings = np.array([n["embedding"] for n in current_level])
-        n_clusters = max(1, len(current_level) // max_cluster_size)
-        labels = KMeans(n_clusters=n_clusters).fit_predict(embeddings)
-
-        next_level = []
-        for cluster_id in range(n_clusters):
-            cluster_texts = [
-                current_level[i]["text"]
-                for i in range(len(current_level))
-                if labels[i] == cluster_id
-            ]
-            summary = summarize_fn("\n\n".join(cluster_texts))
-            node = {
-                "text": summary,
-                "level": level,
-                "embedding": embed_fn(summary),
-            }
-            nodes.append(node)
-            next_level.append(node)
-
-        current_level = next_level
+    embed: Callable[[list[str]], np.ndarray],  # texts -> (n, dims) array
+    summarize: Callable[[list[str]], str],  # texts -> one summary
+    cluster_size: int = 10,
+) -> list[Node]:
+    """Simplified RAPTOR: k-means clusters, one LLM summary per cluster, repeat."""
+    if cluster_size < 2:
+        raise ValueError("cluster_size must be at least 2 or the tree never shrinks")
+    current = [Node(t, 0, v) for t, v in zip(chunks, embed(chunks))]
+    nodes = list(current)
+    level = 0
+    while len(current) > 1:
         level += 1
-
+        n_clusters = max(1, len(current) // cluster_size)
+        vectors = np.stack([node.vector for node in current])
+        kmeans = KMeans(n_clusters=n_clusters, n_init="auto", random_state=0)
+        labels = kmeans.fit_predict(vectors)
+        summaries = []
+        for cluster in range(n_clusters):
+            members = [n.text for n, label in zip(current, labels) if label == cluster]
+            if members:
+                summaries.append(summarize(members))
+        current = [Node(s, level, v) for s, v in zip(summaries, embed(summaries))]
+        nodes += current
     return nodes
 ```
 
-At query time, retrieval searches across *all* levels simultaneously. A detail query retrieves leaf chunks; a summary query retrieves higher-level summaries. The model sees context at the right abstraction level.
+The bill arrives at ingestion. With clusters of about ten, N chunks need N/10 summaries at the first level, N/100 at the next, and so on: about N/9 summarization calls in total. Ten thousand chunks would take roughly 1,100 calls (an illustrative count that follows from the cluster size alone), and the summarizer reads about one extra pass over the corpus. The recurring cost is updates. Re-clustering reshuffles membership, so a change to one chunk can invalidate summaries up the tree, and most teams end up rebuilding on a schedule. Summaries also compress, so one can assert something no source chunk says; keep citations pointing at leaves.
 
-**Trade-off:** Ingestion is expensive (LLM calls for every cluster summary at every level). Best suited for document collections that update infrequently but get queried heavily.
+Skip it when queries are lookups, documents are short, or the corpus changes daily.
 
-## Pattern 3: Self-RAG — Adaptive Retrieval with Self-Reflection
+## How do the five patterns compare?
 
-**Targets:** Context pollution, retrieval miss
+| Pattern | Latency at query time | Complexity | Failure mode it introduces | Skip when |
+|---|---|---|---|---|
+| Hybrid retrieval | Small if the retrievers run in parallel | Second index, analyzer tuning | Agreement bias in fusion | No exact-term misses in the log |
+| Reranking | One model call, in series | A reranker or prompt, candidate plumbing | Cannot recover what retrieval missed; truncation and order sensitivity | Gold chunk already in the top 3 |
+| Relevance grading | One model call, in series | Prompt plus a calibration set | False negatives delete the needed chunk | A reranker already gives clean contexts |
+| Corrective RAG | Grader call, plus a search on the fallback path | Router, fallback source, thresholds | Untrusted fallback text; drifting thresholds | Abstention is acceptable, or external content is forbidden |
+| RAPTOR | None; the cost moves to ingestion | Offline tree build, update strategy | Stale or invented summaries | Lookup queries; fast-changing corpus |
 
-Self-RAG (Asai, Wu, Wang et al., ICLR 2024; arXiv:2310.11511) challenges the assumption that retrieval should always happen. The model learns to emit special *reflection tokens* that control the generation process:
+## What to add first
 
-- **`[Retrieve]`**: Should I retrieve for this query? (yes/no)
-- **`[ISREL]`**: Is the retrieved passage relevant? (relevant/irrelevant)
-- **`[ISSUP]`**: Is this claim supported by the passage? (supported/partially/unsupported)
-- **`[ISUSE]`**: Is the overall response useful? (1-5 scale)
+The order below ranks patterns by what each costs to try. Hybrid retrieval touches only the retrieval layer. A reranker adds a call. A grader adds a second serial call and a calibration set. Corrective retrieval needs a fallback source and a policy decision about it. RAPTOR rewrites ingestion.
 
-```text
-Query: "What year was Python created?"
+1. Instrument the pipeline: log the query, retrieved ids, scores, and answer, then label fifty failures by signature.
+2. Add hybrid retrieval if exact-term misses show up.
+3. Add reranking if the gold chunk appears in the top 50 but not the top 5.
+4. Add relevance grading if distractors survive reranking.
+5. Add corrective retrieval, or plain abstention, if answers get invented when the corpus is silent.
+6. Build summary trees if whole-document questions fail.
 
-Step 1: Model generates [Retrieve=Yes]
-Step 2: Retriever returns passage about Python history
-Step 3: Model generates [ISREL=Relevant]
-Step 4: Model generates "Python was created in 1991" + [ISSUP=Supported]
-Step 5: Model generates [ISUSE=5]
-```
-
-The practical insight: by conditioning generation on self-assessed retrieval quality, the model avoids the failure mode where it confidently generates from irrelevant context. When the retrieved passage is irrelevant, the model can re-retrieve or rely on its parametric knowledge.
-
-**Production adaptation without training custom reflection tokens:** You can approximate Self-RAG's behavior with a standard model by adding an explicit retrieval-evaluation step between retrieval and generation:
-
-```python
-def self_rag_generate(query: str, retriever, generator, evaluator) -> str:
-    # Step 1: Decide whether to retrieve
-    needs_retrieval = evaluator.should_retrieve(query)
-    if not needs_retrieval:
-        return generator.generate(query, context=[])
-
-    # Step 2: Retrieve and evaluate
-    chunks = retriever.search(query, top_k=10)
-    relevant_chunks = [
-        c for c in chunks
-        if evaluator.is_relevant(query, c["text"])
-    ]
-
-    # Step 3: Generate with relevance-filtered context
-    if not relevant_chunks:
-        # Fallback: try alternative query or parametric knowledge
-        refined_query = generator.rewrite_query(query)
-        chunks = retriever.search(refined_query, top_k=10)
-        relevant_chunks = [c for c in chunks if evaluator.is_relevant(refined_query, c["text"])]
-
-    answer = generator.generate(query, context=relevant_chunks)
-
-    # Step 4: Verify support
-    if not evaluator.is_supported(answer, relevant_chunks):
-        return generator.generate(query, context=relevant_chunks,
-                                   instruction="Only state facts directly supported by the context.")
-
-    return answer
-```
-
-## Pattern 4: Cross-Encoder Re-ranking
-
-**Targets:** Context pollution (imprecise ranking)
-
-Bi-encoder retrieval (the standard embedding-based approach) is fast but imprecise. Each document is embedded independently — the encoder never sees the query and document *together*. Cross-encoders fix this by jointly attending to the query-document pair, producing much more accurate relevance scores at the cost of speed.
-
-The two-stage pipeline:
+If the labeled failures disagree with that order, the labels win: a corpus of long reports full of synthesis questions should build trees before it tunes BM25. Each step ships only if the metric improves and p95 latency stays inside budget; otherwise it comes out again. Composed, the query path looks like this, with the tree living on the ingestion side:
 
 ```text
-Query ──▶ Bi-Encoder ──▶ Top-50 candidates ──▶ Cross-Encoder ──▶ Top-5 re-ranked
-          (fast, O(1))                          (slow, O(N))
+query
+  |-- dense top 50 --.
+  `-- BM25  top 50 --+-- RRF -- rerank to 8 -- grade -- enough? -- yes --> generate
+                                                          |
+                                                          no -- fallback (search, second index, or abstain)
 ```
 
-ColBERTv2 (Santhanam, Khattab et al., NAACL 2022; arXiv:2112.01488) offers a middle ground: *late interaction*, where query and document tokens are encoded separately but scored via MaxSim token-level matching. Near-cross-encoder quality at near-bi-encoder speed.
+Every added stage also consumes prompt budget and adds a place for failures to hide, which is why [context engineering](/blog/context-engineering-for-long-running-agents) and [workflow-style orchestration](/blog/anatomy-of-an-agentic-workflow) matter once a pipeline passes two steps. The [RAG topic hub](/blog/tags/rag) collects the whole series, and part 1 covers [the retrieval substrate](/blog/multimodal-rag-gemini) these patterns sit on.
 
-For production systems without a dedicated re-ranker model, **Gemini as re-ranker** is effective:
-
-```python
-def gemini_rerank(
-    query: str,
-    candidates: list[dict],
-    model: str = "gemini-2.5-flash",
-) -> list[dict]:
-    candidate_text = "\n".join(
-        f"[{i}] {c['text'][:200]}" for i, c in enumerate(candidates)
-    )
-
-    response = client.models.generate_content(
-        model=model,
-        contents=f"""Rank the following passages by relevance to the query.
-Return only the indices in order from most to least relevant.
-
-Query: {query}
-
-Passages:
-{candidate_text}
-
-Respond as JSON: {{"ranking": [most_relevant_idx, ..., least_relevant_idx]}}""",
-        config={"response_mime_type": "application/json"},
-    )
-
-    ranking = json.loads(response.text)["ranking"]
-    return [candidates[i] for i in ranking if i < len(candidates)]
-```
-
-LLM-based re-ranking adds 200-500ms of latency per query. Reserve it for high-stakes applications where precision matters more than speed. For latency-sensitive systems, use a dedicated cross-encoder model (Cohere Rerank, BGE-reranker-v2) that runs in 20-50ms.
-
-## Pattern 5: Corrective RAG (CRAG)
-
-**Targets:** Staleness, retrieval miss (knowledge base gaps)
-
-CRAG (Yan, Li et al., 2024; arXiv:2401.04468) adds a *retrieval evaluator* that grades the quality of retrieved documents and triggers corrective actions when they're insufficient:
-
-```text
-Query → Retrieve → Evaluate → ┬─ Correct  → Refine → Generate
-                               ├─ Ambiguous → Web Search → Generate
-                               └─ Incorrect → Web Search → Generate
-```
-
-The evaluator classifies retrieval quality into three categories:
-- **Correct:** Retrieved documents are relevant and sufficient → proceed to generation
-- **Incorrect:** Documents are clearly irrelevant → fall back to web search
-- **Ambiguous:** Partial relevance → combine retrieval with web search results
-
-```python
-def corrective_rag(
-    query: str,
-    retriever,
-    web_search,
-    evaluator,
-    generator,
-) -> str:
-    retrieved = retriever.search(query, top_k=5)
-    quality = evaluator.assess(query, retrieved)
-
-    if quality == "correct":
-        context = retrieved
-    elif quality == "incorrect":
-        context = web_search(query, top_k=5)
-    else:  # ambiguous
-        web_results = web_search(query, top_k=3)
-        context = retrieved + web_results
-
-    # Knowledge refinement: extract only relevant sentences
-    refined = []
-    for doc in context:
-        relevant_sentences = evaluator.extract_relevant(query, doc["text"])
-        refined.extend(relevant_sentences)
-
-    return generator.generate(query, context=refined)
-```
-
-**Google ecosystem alignment:** Gemini's Grounding with Google Search tool provides the web search fallback natively. In ADK, add `google_search` as a tool and let the agent decide when to use it based on retrieval quality.
-
-## Composing patterns
-
-These patterns aren't mutually exclusive. A production pipeline might combine:
-
-1. **Hybrid retrieval** (dense + sparse with RRF) for robust first-stage recall
-2. **Cross-encoder re-ranking** to promote the most relevant chunks
-3. **Self-RAG evaluation** to filter irrelevant context before generation
-4. **CRAG fallback** to web search when the knowledge base has gaps
-
-```text
-Query
-  │
-  ├──▶ Dense search (top-50)  ──┐
-  │                              ├──▶ RRF ──▶ Re-rank (top-10) ──▶ Evaluate
-  └──▶ BM25 search (top-50)  ──┘                                     │
-                                                                ┌────┴────┐
-                                                           Sufficient  Insufficient
-                                                                │         │
-                                                           Generate   Web search
-                                                                      + Generate
-```
-
-**Start simple.** Don't build the full stack on day one. Implement naive RAG, measure with RAGAS metrics (Es et al., 2024; arXiv:2309.15217), identify your dominant failure mode, then add the pattern that addresses it. Most systems get 80% of the way with hybrid retrieval + re-ranking alone.
-
-## Conclusion
-
-The gap between naive RAG and production RAG isn't one big architectural leap — it's five small, targeted patterns, each addressing a specific failure mode. Hybrid retrieval fixes vocabulary gaps. RAPTOR fixes abstraction mismatch. Self-RAG fixes context pollution. Re-ranking fixes imprecise ranking. CRAG fixes knowledge staleness.
-
-The research papers behind these patterns are worth reading in full. They contain ablation studies, failure analysis, and design decisions that don't fit in a blog post. The references below are ordered by how quickly they'll improve your production system.
-
-**References:**
-1. Sarthi et al., "RAPTOR: Recursive Abstractive Processing for Tree-Organized Retrieval" (arXiv:2401.15884)
-2. Asai et al., "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection" (arXiv:2310.11511)
-3. Yan et al., "Corrective Retrieval Augmented Generation" (arXiv:2401.04468)
-4. Edge et al., "From Local to Global: A Graph RAG Approach" (arXiv:2404.16130)
-5. Santhanam et al., "ColBERTv2: Effective and Efficient Retrieval via Lightweight Late Interaction" (arXiv:2112.01488)
-6. Kusupati et al., "Matryoshka Representation Learning" (arXiv:2205.13147)
-7. Es et al., "RAGAS: Automated Evaluation of Retrieval Augmented Generation" (arXiv:2309.15217)
-8. Hu et al., "LoRA: Low-Rank Adaptation of Large Language Models" (arXiv:2106.09685)
+Primary sources: Cormack et al. (SIGIR 2009) for RRF; Santhanam et al. for [ColBERTv2](https://arxiv.org/abs/2112.01488); Asai et al. for [Self-RAG](https://arxiv.org/abs/2310.11511); Yan et al. for "Corrective Retrieval Augmented Generation" and Sarthi et al. for "RAPTOR: Recursive Abstractive Processing for Tree-Organized Retrieval", both findable on arXiv by title; and Es et al. for [RAGAS](https://arxiv.org/abs/2309.15217), the framework behind the metrics above.
