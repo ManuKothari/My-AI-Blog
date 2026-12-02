@@ -61,6 +61,24 @@ describe("sitemap", () => {
     );
   });
 
+  it("lists series pages with lastModified from the newest part", async () => {
+    posts.current = [
+      post({ slug: "r1", date: "2026-02-01", series: "Production RAG", seriesOrder: 1 }),
+      post({ slug: "r2", date: "2026-03-01", updated: "2026-06-10", series: "Production RAG", seriesOrder: 2 }),
+      post({ slug: "g1", date: "2026-08-01", series: "Agentic Workflows in Practice", seriesOrder: 1 }),
+      post({ slug: "g2", date: "2026-09-01", updated: "2026-09-02", series: "Agentic Workflows in Practice", seriesOrder: 2 }),
+    ];
+    const entries = await sitemap();
+    expect(entry(entries, "/series/production-rag")?.lastModified).toEqual(new Date("2026-06-10"));
+    expect(entry(entries, "/series/agentic-workflows")?.lastModified).toEqual(new Date("2026-09-02"));
+    expect(entry(entries, "/series")?.lastModified).toEqual(new Date("2026-09-02"));
+  });
+
+  it("omits series pages that have no posts", async () => {
+    const entries = await sitemap();
+    expect(entry(entries, "/series/production-rag")).toBeUndefined();
+  });
+
   it("sitemap output is deterministic across system clocks", async () => {
     vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
     const first = await sitemap();

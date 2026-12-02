@@ -115,4 +115,36 @@ describe("buildLlmsTxt", () => {
   it("omits the Topics section when none are given", () => {
     expect(buildLlmsTxt({ posts: [post()], pages: [] })).not.toContain("## Topics");
   });
+
+  it("lists each series with its ordered parts under a Series section", () => {
+    const parts = [
+      post({ slug: "one", title: "One", description: "First part" }),
+      post({ slug: "two", title: "Two", description: "Second part" }),
+    ];
+    const txt = buildLlmsTxt({
+      posts: parts,
+      pages: [],
+      series: [
+        {
+          title: "Production RAG",
+          path: "/series/production-rag",
+          description: "Four parts",
+          posts: parts,
+        },
+      ],
+    });
+    expect(txt).toContain("## Series");
+    expect(txt).toContain(
+      "- [Production RAG](https://manukothari.com/series/production-rag): Four parts",
+    );
+    const lines = txt.split("\n");
+    const first = lines.findIndex((l) => l.startsWith("  1. [One]"));
+    expect(lines[first]).toBe("  1. [One](https://manukothari.com/blog/one): First part");
+    expect(lines[first + 1]).toBe("  2. [Two](https://manukothari.com/blog/two): Second part");
+    expect(txt.indexOf("## Series")).toBeLessThan(txt.indexOf("## Writing"));
+  });
+
+  it("omits the Series section when none are given", () => {
+    expect(buildLlmsTxt({ posts: [post()], pages: [] })).not.toContain("## Series");
+  });
 });

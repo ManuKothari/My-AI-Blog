@@ -71,16 +71,20 @@ ${items}
 }
 
 type LlmsLink = { title: string; path: string; description: string };
+type LlmsSeries = LlmsLink & { posts: PostMeta[] };
 
 export function buildLlmsTxt({
   posts,
   pages,
   topics = [],
+  series = [],
 }: {
   posts: PostMeta[];
   pages: LlmsLink[];
   /** Curated topic hubs, listed between Writing and Pages. */
   topics?: LlmsLink[];
+  /** Series pillars with their parts in reading order, listed before Writing. */
+  series?: LlmsSeries[];
 }): string {
   const link = (title: string, path: string, description: string) =>
     `- [${title}](${absoluteUrl(path)}): ${description}`;
@@ -89,6 +93,20 @@ export function buildLlmsTxt({
     "",
     `> ${siteConfig.description}`,
     "",
+    ...(series.length > 0
+      ? [
+          "## Series",
+          "",
+          ...series.flatMap((s) => [
+            link(s.title, s.path, s.description),
+            ...s.posts.map(
+              (p, i) =>
+                `  ${i + 1}. [${p.title}](${absoluteUrl(`/blog/${p.slug}`)}): ${p.description}`,
+            ),
+          ]),
+          "",
+        ]
+      : []),
     "## Writing",
     "",
     ...posts.map((p) => link(p.title, `/blog/${p.slug}`, p.description)),

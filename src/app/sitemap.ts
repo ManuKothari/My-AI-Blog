@@ -2,6 +2,7 @@ import type { MetadataRoute } from "next";
 import { getAllPosts, type PostMeta } from "@/lib/posts";
 import { profile } from "@/lib/profile";
 import { absoluteUrl, siteConfig } from "@/lib/site";
+import { getAllSeries, seriesHref } from "@/lib/series";
 import { getTagSummaries, isIndexableTag, normalizeTag, tagHref } from "@/lib/topics";
 
 type Entry = MetadataRoute.Sitemap[number];
@@ -47,9 +48,20 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       ),
     );
 
+  const allSeries = getAllSeries(posts);
+  const seriesEntries = allSeries.map((s) =>
+    page(seriesHref(s.slug), s.lastUpdated, "monthly", 0.9),
+  );
+  const seriesIndex =
+    allSeries.length > 0
+      ? [page("/series", newest(allSeries.flatMap((s) => s.posts)), "weekly", 0.9)]
+      : [];
+
   return [
     page("/", latest, "monthly", 1),
     page("/blog", latest, "weekly", 0.9),
+    ...seriesIndex,
+    ...seriesEntries,
     page("/blog/tags", latest, "weekly", 0.6),
     page("/about", siteConfig.contentUpdated, "monthly", 0.7),
     page("/now", profile.now.updated, "monthly", 0.6),
