@@ -2,12 +2,10 @@ import "katex/dist/katex.min.css";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import {
-  formatPostDate,
   getAllPosts,
   getAllPostSlugs,
   getPostHeadings,
   getPostMeta,
-  type PostMeta,
 } from "@/lib/posts";
 import { getRelatedPosts, getSeriesNavigation } from "@/lib/post-relations";
 import { blogPostingSchema, breadcrumbSchema } from "@/lib/json-ld";
@@ -17,10 +15,10 @@ import AuthorCard from "@/app/components/AuthorCard";
 import Breadcrumb from "@/app/components/Breadcrumb";
 import JsonLd from "@/app/components/JsonLd";
 import PostList from "@/app/components/PostList";
+import PostHeader from "@/app/components/PostHeader";
 import ReadingProgress from "@/app/components/ReadingProgress";
 import SeriesNav from "@/app/components/SeriesNav";
 import TableOfContents from "@/app/components/TableOfContents";
-import TagList from "@/app/components/TagList";
 
 export const dynamicParams = false;
 
@@ -37,32 +35,6 @@ export async function generateMetadata({
   const { slug } = await params;
   const meta = await getPostMeta(slug);
   return meta ? buildArticleMetadata(meta) : {};
-}
-
-function PostHeader({ meta }: { meta: PostMeta }) {
-  return (
-    <header className="mt-6 mb-10 border-b border-border pb-8">
-      <p className="kicker">{meta.series ?? meta.tags[0]}</p>
-      <h1 className="mt-3 text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">
-        {meta.title}
-      </h1>
-      <p className="mt-4 text-lg text-muted">{meta.description}</p>
-      <p className="mt-5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[0.8125rem] text-subtle">
-        <time dateTime={meta.date}>{formatPostDate(meta.date)}</time>
-        {meta.updated ? (
-          <>
-            <span aria-hidden="true">·</span>
-            <span>
-              Updated <time dateTime={meta.updated}>{formatPostDate(meta.updated)}</time>
-            </span>
-          </>
-        ) : null}
-        <span aria-hidden="true">·</span>
-        <span>{meta.readingTime} min read</span>
-      </p>
-      <TagList tags={meta.tags} className="mt-4" />
-    </header>
-  );
 }
 
 export default async function PostPage({

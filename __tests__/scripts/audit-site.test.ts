@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   auditFeedText,
+  auditDuplicates,
   auditHtml,
   auditSitemap,
   auditStatus,
@@ -23,6 +24,8 @@ type PageOpts = {
   types?: string[];
   ldRaw?: string[];
   body?: string;
+  /** Number of h1 elements to emit; defaults to one. */
+  h1?: number;
 };
 
 /** Emits a head that satisfies every HTML rule for the given pathname. */
@@ -43,7 +46,7 @@ function page(o: PageOpts = {}): { pathname: string; html: string; origin: strin
     o.ogImage === null ? "" : `<meta property="og:image" content="${o.ogImage ?? `${ORIGIN}/opengraph-image`}"/>`,
     ...ld.map((j) => `<script type="application/ld+json">${j}</script>`),
   ];
-  const html = `<!DOCTYPE html><html${lang}><head>${parts.join("")}</head><body>${o.body ?? ""}</body></html>`;
+  const html = `<!DOCTYPE html><html${lang}><head>${parts.join("")}</head><body>${"<h1>Heading</h1>".repeat(o.h1 ?? 1)}${o.body ?? ""}</body></html>`;
   return { pathname, html, origin: ORIGIN };
 }
 
@@ -74,6 +77,31 @@ const RULE_CASES: RuleCase[] = [
     ),
   },
   { rule: "html.lang", run: html({}, { lang: null }) },
+  { rule: "h1.single", run: html({}, { h1: 0 }) },
+  { rule: "h1.single", run: html({}, { h1: 2 }) },
+  {
+    rule: "img.alt",
+    run: html(
+      { body: '<img src="/a.png" alt="A chart"/><img src="/b.png" alt=""/>' },
+      { body: '<img src="/a.png"/>' },
+    ),
+  },
+  {
+    rule: "meta.title-unique",
+    run: (ok) =>
+      auditDuplicates([
+        { path: "/a", title: "One", description: "d1" },
+        { path: "/b", title: ok ? "Two" : "One", description: "d2" },
+      ]),
+  },
+  {
+    rule: "meta.description-unique",
+    run: (ok) =>
+      auditDuplicates([
+        { path: "/a", title: "One", description: "same" },
+        { path: "/b", title: "Two", description: ok ? "other" : "same" },
+      ]),
+  },
   {
     rule: "http.status",
     run: (ok) =>
@@ -139,8 +167,30 @@ describe("expectedSchemaTypes", () => {
     ["/blog/evaluating-rag-gemini-judge", ["BlogPosting", "BreadcrumbList"]],
     ["/blog/tags/rag", ["BreadcrumbList"]],
     ["/now", ["BreadcrumbList"]],
+    ["/series", ["CollectionPage", "BreadcrumbList"]],
+    ["/series/production-rag", ["CollectionPage", "BreadcrumbList"]],
   ])("%s", (pathname, types) => {
     expect(expectedSchemaTypes(pathname)).toEqual(types);
+  });
+});
+
+describe("auditDuplicates", () => {
+  it("reports each page sharing a title or description", () => {
+    const result = auditDuplicates([
+      { path: "/a", title: "Same", description: "x" },
+      { path: "/b", title: "Same", description: "y" },
+      { path: "/c", title: "Same", description: "z" },
+    ]);
+    expect(result.map((v) => v.path)).toEqual(["/a", "/b", "/c"]);
+  });
+
+  it("ignores pages with an empty title or description", () => {
+    expect(
+      auditDuplicates([
+        { path: "/a", title: "", description: "" },
+        { path: "/b", title: "", description: "" },
+      ]),
+    ).toEqual([]);
   });
 });
 

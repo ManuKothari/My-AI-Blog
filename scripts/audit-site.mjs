@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Site audit harness: crawls the generated sitemap plus the legacy URL
- * inventory and checks canonical, social, structured-data, feed, anchor, and
- * status rules against a running server (`next start`).
+ * inventory and checks canonical, social, structured-data, feed, anchor,
+ * heading, image-alt, cross-page uniqueness, and status rules against a
+ * running server (`next start`).
  *
  * Pure checkers are named exports; `main` receives its effects and runs only
  * when the file is executed directly.
@@ -163,6 +164,9 @@ export function expectedSchemaTypes(pathname) {
   const path = decodePath(pathname);
   if (path === "/") return ["WebSite", "Person"];
   if (path === "/about") return ["ProfilePage"];
+  if (path === "/series" || /^\/series\/[^/]+$/.test(path)) {
+    return ["CollectionPage", "BreadcrumbList"];
+  }
   if (/^\/blog\/(?!tags(?:\/|$))[^/]+$/.test(path)) {
     return ["BlogPosting", "BreadcrumbList"];
   }
@@ -248,6 +252,40 @@ export function auditHtml({ pathname, html, origin }) {
   }
   if (!head.lang) add("html.lang", "html lang attribute is missing");
 
+  const h1Count = (html.match(/<h1[\s>]/gi) ?? []).length;
+  if (h1Count !== 1) add("h1.single", `expected exactly 1 h1, found ${h1Count}`);
+
+  const missingAlt = (html.match(/<img\b[^>]*>/gi) ?? []).filter(
+    (tag) => !/\salt\s*=/i.test(tag),
+  ).length;
+  if (missingAlt > 0) add("img.alt", `${missingAlt} img without an alt attribute`);
+
+  return out;
+}
+
+/**
+ * Cross-page rule: every page needs its own title and description. Pages with
+ * an empty value are skipped here; `meta.title`/`meta.description` flag those.
+ * @param {{ path: string, title: string | null, description: string | null }[]} pages
+ */
+export function auditDuplicates(pages) {
+  const out = [];
+  for (const [field, rule] of [
+    ["title", "meta.title-unique"],
+    ["description", "meta.description-unique"],
+  ]) {
+    const byValue = new Map();
+    for (const page of pages) {
+      const value = page[field]?.trim();
+      if (value) byValue.set(value, [...(byValue.get(value) ?? []), page.path]);
+    }
+    for (const [value, paths] of byValue) {
+      if (paths.length < 2) continue;
+      for (const path of paths) {
+        out.push(violation(rule, path, `${field} shared with ${paths.length - 1} other page(s): ${value.slice(0, 60)}`));
+      }
+    }
+  }
   return out;
 }
 
@@ -326,6 +364,7 @@ export async function main(argv, deps = {}) {
     selected(p, opts),
   );
 
+  const seen = new Map();
   for (const path of paths) {
     const page = await fetchPage(fetchImpl, opts.base, path);
     violations.push(...auditStatus({ pathname: path, ...page }));
@@ -333,6 +372,8 @@ export async function main(argv, deps = {}) {
     if (page.status === 200 && page.type.includes("text/html")) {
       const html = await page.res.text();
       violations.push(...auditHtml({ pathname: path, html, origin: opts.origin }));
+      const head = extractHead(html);
+      seen.set(decodePath(path), { path: decodePath(path), title: head.title, description: head.description });
     } else if (page.status === 200 && isFeed) {
       const text = await page.res.text();
       violations.push(...auditFeedText({ name: path, text, origin: opts.origin }));
@@ -343,6 +384,8 @@ export async function main(argv, deps = {}) {
       await page.res.body?.cancel();
     }
   }
+
+  violations.push(...auditDuplicates([...seen.values()]));
 
   const byRule = new Map();
   for (const v of violations) {
