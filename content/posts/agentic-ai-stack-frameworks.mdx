@@ -1,273 +1,315 @@
 ---
-title: "The Agentic AI Stack: Frameworks, Patterns, and Production Trade-offs"
-description: "A practitioner's comparison of Google ADK, LangGraph, CrewAI, and the Vercel AI SDK for building production AI agents — covering architecture patterns, MCP integration, and when to use what."
-date: "2026-05-15"
-tags: ["Agents", "Google ADK", "LangGraph", "MCP", "Architecture"]
+title: "Agentic AI Stack Compared: ADK, LangGraph, CrewAI, AI SDK"
+description: "An opinionated scorecard of Google ADK, LangGraph, CrewAI, and the Vercel AI SDK on state, control flow, observability, runtime fit, and maturity."
+date: "2026-05-05"
+updated: "2026-12-02"
+tags: ["Agents", "Google ADK", "LangGraph", "MCP", "Architecture", "agentic-workflows"]
 slug: "agentic-ai-stack-frameworks"
 ---
 
-Every major AI lab shipped an agent framework in the past year. Google released ADK. Anthropic published the Claude Agent SDK. LangChain evolved into LangGraph. CrewAI went from prototype to production. Vercel added multi-step tool loops to their AI SDK. And Model Context Protocol became the universal connector between agents and the outside world.
+An agentic AI stack has seven layers: model, harness, tools, memory, orchestration, evals, and operations. Frameworks cover the middle of that list and very little of the end, so choosing one is a narrower decision than the marketing implies. The verdict in brief: LangGraph when control flow must be explicit and resumable, Google ADK for Python teams shipping Gemini agents on Google Cloud, the Vercel AI SDK for TypeScript products with streaming interfaces, CrewAI for quick role-based prototypes, and no framework at all more often than the ecosystem likes to admit.
 
-If you're building an AI agent today, you have more options than at any point in the field's history. The question isn't *can* you build an agent — it's which framework matches your constraints.
+The ratings below are judgments drawn from documented features and design trade-offs. They are not benchmarks. A benchmark of agent frameworks on a toy task mostly measures the model and prompt underneath, which is why none appears here. Where a claim depends on a product detail that changes quickly, the text says so, and the vendor documentation outranks this page.
 
-This post is a practitioner's comparison. Not benchmarks on toy tasks, but architecture decisions, production trade-offs, and a framework for choosing. I've built production systems with four of these frameworks and have opinions about when each one shines.
+## What an agentic AI stack contains
 
-## The core abstraction: how agents work
+Every agent system answers the same seven questions, whatever it is built with. The table maps each layer to its job and to how much help a framework actually gives.
 
-Strip away the framework differences and every agent system has the same loop:
+| Layer | Job | Framework help | Depth |
+| --- | --- | --- | --- |
+| Model | Picks the next action from the transcript | None; frameworks route calls to it | |
+| Harness | Runs the loop: builds prompts, validates tool calls, enforces step and token limits | Core feature of all four | [Anatomy of an agentic workflow](/blog/anatomy-of-an-agentic-workflow) |
+| Tools | Turn decisions into effects: functions, APIs, MCP servers | Registration and schema generation | |
+| Memory and state | Transcript, run state, durable stores | Uneven, from checkpointing to nothing | [Context engineering](/blog/context-engineering-for-long-running-agents) |
+| Orchestration | Decides which step or agent runs next | Core feature of ADK, LangGraph, CrewAI; thin in the AI SDK | [Multi-agent orchestration](/blog/orchestrating-multi-agent-workflows) |
+| Evals | Judge whether the trajectory was right, not only the answer | Mostly absent; ADK ships an eval CLI | [Evaluating trajectories](/blog/evaluating-agent-trajectories) |
+| Operations | Tracing, budgets, rollouts, guardrails, hosting | Partial: traces and some hosting | [Shipping to production](/blog/shipping-agentic-workflows-to-production) |
 
-```text
-1. Receive input (user message, event, trigger)
-2. Reason about what to do (LLM inference)
-3. Act (call a tool, delegate to another agent, or respond)
-4. Observe (process tool results)
-5. Repeat until done
-```
+Read down the third column and a pattern appears. Frameworks compete on layers two through five. Layers six and seven, which decide whether an agent survives its first month in production, are largely left to the team. A framework that makes traces awkward to export or tools awkward to test costs more than any boilerplate it saves, so those two layers belong in the evaluation criteria even though no landing page advertises them.
 
-The frameworks differ in *who controls the loop* and *how state flows between steps*.
+Underneath the branding, the frameworks share one loop: the model reads the transcript, picks an action, the program executes it, and the result returns to the transcript until a stop condition fires. They differ on who steers. In a model-steered design (the AI SDK tool loop, ADK's LLM agents) the model chooses tools and delegates within limits the code sets. In a graph-steered design (LangGraph, ADK's workflow agents) the developer writes the nodes and edges, and the model fills in content. In a role-steered design (CrewAI crews) personas and task assignments sequence the work.
 
-| Approach | Control | Frameworks |
-|---|---|---|
-| **Model-driven** | The LLM decides next actions | Google ADK, Anthropic SDK, Vercel AI SDK |
-| **Graph-driven** | A state machine controls flow | LangGraph |
-| **Role-driven** | Predefined agent roles and task assignments | CrewAI |
+These are tendencies, not categories. ADK ships both LLM-driven agents and deterministic workflow agents, and CrewAI added Flows because crews alone leave too much to the model. The practical test is where branching logic lives: in a prompt, which is cheap to change and expensive to debug, or in code, which is the reverse.
 
-This isn't a purity distinction — most real systems blend approaches. But understanding the primary control mechanism tells you what a framework optimizes for.
+## The scorecard
 
-## Google Agent Development Kit (ADK)
+Five criteria, rated Strong, Adequate, or Thin relative to the other three. Language fit works as a filter more than a grade: a team shipping TypeScript will not adopt a Python-only library for the sake of one column.
 
-ADK is Google's opinionated framework for building Gemini-powered agents. Released at I/O 2025, it's designed for the Google Cloud ecosystem.
+| | State handling | Control flow | Observability | Language and runtime | Maturity |
+| --- | --- | --- | --- | --- | --- |
+| Google ADK | Adequate. Session service with session, user, and app scopes; no resumable graph position | Adequate. LLM delegation plus sequential, parallel, and loop agents; custom branching is awkward | Adequate. Dev UI with trace view, OpenTelemetry-based tracing, Cloud Trace on Google Cloud | Python and Java are established; Gemini-first, not Gemini-only | Moderate. Young and fast-moving, with serious vendor backing |
+| LangGraph | Strong. Typed state, checkpointers, resume, human interrupts | Strong. Every path is an explicit edge | Strong with LangSmith (a separate hosted product), adequate without | Python and JavaScript | Strong. Heavy production use; APIs have shifted across major versions |
+| CrewAI | Adequate. Memory modules and Flow state; verify persistence before long runs | Thin for crews, better with Flows | Adequate. Event hooks and third-party integrations | Python | Moderate. Large community; faster to prototype than to harden |
+| Vercel AI SDK | Thin by design. Calls are stateless; persistence is yours | Adequate. Model-steered loop, code-defined stop conditions, tool approval | Adequate. OpenTelemetry spans, still flagged experimental, plus DevTools | TypeScript, with the best fit for Next.js and streaming UI | Strong for model calls and UI; newer for agents |
 
-**Architecture:** Agents are declarative objects with a model, instruction prompt, tools, and optional sub-agents. The model drives all decisions — there's no explicit state machine. Sub-agents form a tree, with the root agent delegating tasks downward.
+Three readings follow from the table.
+
+Language fit eliminates options before anything else does. A Python agent service behind a TypeScript front end is a perfectly good architecture, but it puts an HTTP boundary between the two halves, and streaming agent events across that boundary is real work that the AI SDK's React hooks otherwise do for free.
+
+State handling and control flow are one decision wearing two hats. The question is whether a run can stop, record its position, and resume hours later without replaying side effects. A library that stores only the transcript can resume the conversation but not the work. Approval gates that wait overnight, retries after a crash, and audit trails of which branch ran all depend on position being saved at a step boundary. LangGraph builds that in. The others leave more of it to you.
+
+Maturity deserves a discount, not a halo. The AI SDK replaced `maxSteps` with `stopWhen` and `parameters` with `inputSchema` between its fourth and fifth major versions, which is enough to break most tutorials written before the change. Pin versions, keep framework types out of domain code, and expect to touch the agent layer at every upgrade.
+
+## The four frameworks in practice
+
+The Python sketches below were syntax-checked but not run against the libraries, and helpers such as `vector_search` stand in for your own retrieval and model calls. Confirm class and argument names against current documentation; all three Python projects move quickly.
+
+### Google ADK
+
+ADK, announced at Google Cloud Next in April 2025, declares agents with a model, an instruction, tools, and optional sub-agents. Tools are plain Python functions; the docstring and type hints become the schema the model sees, so the docstring is part of the interface. A sub-agent's `description` matters as much as its instruction, because the parent reads it when deciding whether to delegate.
 
 ```python
-from google.adk import Agent, tool
+from google.adk.agents import Agent
 
-@tool
-def search_docs(query: str) -> list[str]:
-    """Search internal documentation."""
-    return vector_search(query, top_k=5)
 
-@tool
-def run_query(sql: str) -> dict:
-    """Execute a read-only SQL query against the analytics database."""
-    return execute_readonly(sql)
+def search_docs(query: str) -> dict:
+    """Search internal documentation and return the best matches.
+
+    Args:
+        query: A few keywords describing what to find.
+    """
+    return {"status": "success", "results": vector_search(query, top_k=5)}
+
 
 researcher = Agent(
     name="researcher",
     model="gemini-2.5-flash",
-    instruction="You find information in docs and databases.",
-    tools=[search_docs, run_query],
-)
-
-writer = Agent(
-    name="writer",
-    model="gemini-2.5-flash",
-    instruction="You write clear, concise reports from research findings.",
-    tools=[],
+    description="Finds and quotes passages from internal documentation.",
+    instruction="Answer only from documentation. Cite the document id.",
+    tools=[search_docs],
 )
 
 coordinator = Agent(
     name="coordinator",
     model="gemini-2.5-pro",
-    instruction="""Route user requests to the appropriate specialist.
-    Use 'researcher' for information gathering, 'writer' for report generation.""",
-    sub_agents=[researcher, writer],
+    instruction=(
+        "Send questions about internal documentation to 'researcher'. "
+        "Answer everything else yourself."
+    ),
+    sub_agents=[researcher],
 )
 ```
 
-**Strengths:** Clean Python API. First-class MCP support. Built-in tools for Google Search grounding and code execution. Deploy directly to Vertex AI Agent Engine or Cloud Run.
+The agent class is the least interesting part. The value sits around it: a local dev UI with trace inspection, an evaluation CLI, session services, and a deployment path to Cloud Run or Vertex AI Agent Engine. A team already on Google Cloud gets the shortest road from notebook to hosted agent; a team elsewhere gets a competent library with no particular edge. Delegation by instruction is branching logic stored in prose, so where the path must be deterministic, use the workflow agents (`SequentialAgent`, `ParallelAgent`, `LoopAgent`) instead of paragraphs begging the coordinator to behave. Model ids age quickly; check the current list before copying the strings above. A full build appears in [agentic RAG with Google's Agent Development Kit](/blog/agentic-rag-google-adk).
 
-**Weaknesses:** Tightly coupled to Gemini models. No explicit state machine — complex conditional logic lives in the instruction prompt, which is fragile. Limited visibility into agent decisions (no built-in tracing beyond logs).
+### LangGraph
 
-**Best for:** Google Cloud shops using Gemini, teams wanting fast time-to-production with managed infrastructure.
-
-## LangGraph
-
-LangGraph models agents as stateful directed graphs. Nodes are functions (often LLM calls), edges are conditional transitions, and state is a typed dictionary that flows through the graph.
-
-**Architecture:** You define the graph explicitly — every decision point is a conditional edge you wrote. The LLM generates content within nodes, but the *flow* is deterministic.
+LangGraph models an agent as a state machine: a typed state object, nodes that return updates to it, and edges, some conditional, that route between nodes. The model writes content inside nodes, while the route between nodes is code. Checkpointers save state after each step, which makes resume, replay, and human approval gates structural rather than bolted on.
 
 ```python
-from langgraph.graph import StateGraph, END
-from typing import TypedDict, Annotated
+from typing import TypedDict
 
-class AgentState(TypedDict):
-    messages: list
-    retrieved_docs: list
-    needs_more_info: bool
+from langgraph.graph import END, START, StateGraph
 
-def retrieve(state: AgentState) -> AgentState:
-    query = state["messages"][-1]["content"]
-    docs = vector_search(query)
-    return {"retrieved_docs": docs}
+MAX_ATTEMPTS = 3
 
-def grade_documents(state: AgentState) -> AgentState:
-    # LLM judges relevance
-    relevant = llm_grade(state["messages"][-1], state["retrieved_docs"])
-    return {"needs_more_info": not relevant}
 
-def generate(state: AgentState) -> AgentState:
-    answer = llm_generate(state["messages"], state["retrieved_docs"])
-    return {"messages": state["messages"] + [{"role": "assistant", "content": answer}]}
+class State(TypedDict):
+    question: str
+    docs: list[str]
+    relevant: bool
+    attempts: int
+    answer: str
 
-def should_retry(state: AgentState) -> str:
-    return "retrieve" if state["needs_more_info"] else "generate"
 
-graph = StateGraph(AgentState)
-graph.add_node("retrieve", retrieve)
-graph.add_node("grade", grade_documents)
-graph.add_node("generate", generate)
-graph.add_edge("retrieve", "grade")
-graph.add_conditional_edges("grade", should_retry)
-graph.add_edge("generate", END)
-graph.set_entry_point("retrieve")
+def retrieve(state: State) -> dict:
+    # A retry that repeats the same query returns the same documents,
+    # so a real version rewrites the query or widens top_k on attempt two.
+    return {
+        "docs": vector_search(state["question"]),
+        "attempts": state["attempts"] + 1,
+    }
 
-app = graph.compile()
+
+def grade(state: State) -> dict:
+    return {"relevant": llm_grade(state["question"], state["docs"])}
+
+
+def generate(state: State) -> dict:
+    return {"answer": llm_generate(state["question"], state["docs"])}
+
+
+def route(state: State) -> str:
+    if state["relevant"] or state["attempts"] >= MAX_ATTEMPTS:
+        return "generate"
+    return "retrieve"
+
+
+builder = StateGraph(State)
+builder.add_node("retrieve", retrieve)
+builder.add_node("grade", grade)
+builder.add_node("generate", generate)
+builder.add_edge(START, "retrieve")
+builder.add_edge("retrieve", "grade")
+builder.add_conditional_edges("grade", route, ["retrieve", "generate"])
+builder.add_edge("generate", END)
+
+app = builder.compile()
+result = app.invoke(
+    {"question": "How long do refunds take?", "docs": [], "relevant": False, "attempts": 0, "answer": ""}
+)
 ```
 
-**Strengths:** Explicit control flow — you can reason about every possible path. Built-in checkpointing (resume from any state). Human-in-the-loop at any node. Excellent debugging and visualization.
+The verbosity is the product. Every branch is a function that can be unit-tested, and the compiled graph can be drawn, reviewed, and diffed. The cost is boilerplate and a state schema decided up front. The framework also does not rescue a graph from its own cycles: a grade-then-retry loop without the attempt counter above spins on an unanswerable question until the recursion limit raises an error, which is a failure mode and not a feature.
 
-**Weaknesses:** Verbose. Every edge case requires explicit handling. The graph definition grows with complexity. State management becomes unwieldy for large agent systems.
+### CrewAI
 
-**Best for:** Complex workflows needing explicit state machines, compliance-sensitive applications, systems requiring human approval gates, teams that need deterministic behavior.
-
-## CrewAI
-
-CrewAI takes a role-based approach: define agents with personas, assign them tasks, and let a crew orchestrate execution.
+CrewAI organizes work as roles, goals, tasks, and a process that sequences them. It is the quickest of the four to a working demo, and its model maps neatly onto how non-engineers describe a workflow: a researcher hands notes to a writer.
 
 ```python
-from crewai import Agent, Task, Crew, Process
+from crewai import Agent, Crew, Process, Task
 
 researcher = Agent(
-    role="Senior Research Analyst",
-    goal="Find comprehensive information about the topic",
-    backstory="Expert researcher with 10 years of experience...",
-    tools=[search_tool, scrape_tool],
+    role="Research analyst",
+    goal="Collect verifiable facts about {topic}",
+    backstory="Reads primary sources and flags anything it cannot verify.",
+    tools=[search_tool],
 )
-
 writer = Agent(
-    role="Technical Writer",
-    goal="Create clear, engaging content from research",
-    backstory="Award-winning technical writer...",
-    tools=[],
+    role="Technical writer",
+    goal="Turn research notes into a one-page brief",
+    backstory="Writes for engineers who skim.",
 )
 
-research_task = Task(
-    description="Research {topic} thoroughly. Find key facts, trends, and examples.",
+research = Task(
+    description="Research {topic}.",
+    expected_output="A bullet list of facts, each with a source.",
     agent=researcher,
-    expected_output="Structured research findings with sources",
 )
-
-write_task = Task(
-    description="Write a comprehensive article based on the research findings.",
+write = Task(
+    description="Write the brief from the research notes.",
+    expected_output="A brief of about 300 words.",
     agent=writer,
-    expected_output="Polished article ready for publication",
+    context=[research],
 )
 
-crew = Crew(
-    agents=[researcher, writer],
-    tasks=[research_task, write_task],
-    process=Process.sequential,
-)
-
+crew = Crew(agents=[researcher, writer], tasks=[research, write], process=Process.sequential)
 result = crew.kickoff(inputs={"topic": "agentic AI"})
 ```
 
-**Strengths:** Fast to prototype. Intuitive mental model (roles and tasks). Good for content generation and multi-perspective analysis. Active community.
+The weakness is the same feature. A `backstory` is prompt engineering presented as configuration, and when a crew misbehaves the usual remedy is rewriting persona text, which is hard to test and harder to review. Anything that must be repeatable belongs in a Flow, CrewAI's event-driven layer, where control flow lives in code and crews become steps inside it. Check the current persistence and tracing options in its documentation before trusting it with long-running work.
 
-**Weaknesses:** Less control over execution flow. "Backstory" prompting is prompt engineering dressed up as configuration — fragile and hard to debug. Limited production features (no built-in checkpointing, weak error recovery).
+### Vercel AI SDK
 
-**Best for:** Content pipelines, research automation, multi-perspective analysis, rapid prototyping before migrating to a more controlled framework.
+The AI SDK is a TypeScript toolkit for model calls, tools, and streaming interfaces that grew an agent loop. `generateText` and `streamText` run tools repeatedly until a stop condition fires, and `ToolLoopAgent` packages the same loop as a reusable object. A bare `generateText` call stops after one step unless `stopWhen` says otherwise, which surprises everyone exactly once.
 
-## Vercel AI SDK
-
-The AI SDK doesn't call itself an "agent framework" — it's a toolkit for building AI features in TypeScript/Next.js apps. But with `maxSteps` and tool calling, it implements the core agent loop.
-
-```typescript
-import { generateText } from "ai";
+```ts
+import { generateText, stepCountIs, tool } from "ai";
 import { google } from "@ai-sdk/google";
-import { tool } from "ai";
 import { z } from "zod";
 
-const searchTool = tool({
-  description: "Search the knowledge base",
-  parameters: z.object({ query: z.string() }),
-  execute: async ({ query }) => vectorSearch(query),
+const articles = [
+  { id: "a1", text: "Refunds are issued within 14 days of a request." },
+  { id: "a2", text: "Enterprise plans include single sign-on." },
+];
+
+const searchKnowledgeBase = tool({
+  description: "Search the knowledge base. Returns matching articles with ids.",
+  inputSchema: z.object({
+    query: z.string().describe("A few keywords, not a full question"),
+  }),
+  execute: async ({ query }) => {
+    const words = query.toLowerCase().split(/\s+/).filter((w) => w.length > 3);
+    return articles.filter((a) =>
+      words.some((w) => a.text.toLowerCase().includes(w)),
+    );
+  },
 });
 
 const result = await generateText({
   model: google("gemini-2.5-flash"),
-  tools: { search: searchTool },
-  maxSteps: 5,
-  system: "You are a helpful assistant. Use the search tool to find information.",
-  prompt: userQuestion,
+  system: "Answer from the knowledge base and cite article ids.",
+  prompt: "How long do refunds take?",
+  tools: { searchKnowledgeBase },
+  stopWhen: stepCountIs(5),
 });
+
+console.log(result.text, result.steps.length);
 ```
 
-**Strengths:** TypeScript-native. Streaming UI built-in. Provider-agnostic (swap Gemini for Claude with one line). Excellent React integration via `useChat`. Lightweight — no framework lock-in.
+It is the right choice when the agent is a feature of a web product: provider-neutral model access, Zod-validated tools, `useChat` for streaming into React, and OpenTelemetry hooks. It is the wrong choice when the hard part is orchestration. There is no graph and no checkpointer, and multi-agent composition is a documented pattern (a parent calling subagents through tools) rather than a runtime with shared state. Persistence between requests, usually a table of messages, falls to you. The snippet type-checks against AI SDK 6 with `@ai-sdk/google`.
 
-**Weaknesses:** No built-in multi-agent orchestration. No state persistence between requests. No graph-based flow control. You build those yourself.
+## Where MCP fits
 
-**Best for:** Next.js/React apps, streaming chat interfaces, simple tool-use agents, teams that want minimal framework overhead.
+Model Context Protocol sits beside the framework choice, not inside it. It standardizes how an agent discovers and calls external tools, so a tool written once as an MCP server works from any client that speaks it. All four frameworks can consume MCP servers: ADK through its MCP toolset, LangGraph through `langchain-mcp-adapters`, CrewAI through an adapter in its tools package, and the AI SDK through `@ai-sdk/mcp`. Check each integration's current transport support. Stdio suits local servers; for remote servers, Streamable HTTP has superseded the older HTTP plus SSE transport, and the AI SDK documentation recommends HTTP for production.
 
-## MCP: The universal tool layer
+MCP also carries costs the advocacy tends to skip. Every connected server contributes its tool definitions to the prompt, so ten servers connected because they were free can crowd the context and blur tool selection. A tool description is untrusted input to the model, which makes a third-party server a supply-chain decision. For a single TypeScript application, a plain function is fewer moving parts than a server. MCP earns its place when more than one runtime or team consumes the same tool.
 
-Model Context Protocol deserves its own section because it's orthogonal to the framework choice. MCP standardizes how agents connect to external tools and data sources.
+## Which framework for which situation
 
-```text
-Agent (any framework)
-    ↓ JSON-RPC
-MCP Client
-    ↓ stdio / HTTP+SSE
-MCP Server (GitHub, Slack, database, file system, ...)
+| Situation | Pick | Reason |
+| --- | --- | --- |
+| Python team on Google Cloud, Gemini as the default model, wants managed hosting | ADK | Dev UI, eval CLI, and deployment targets come with it |
+| Runs must pause for human approval, survive restarts, and show which path executed | LangGraph | Checkpointed state and explicit edges |
+| Next.js or React product with a streaming chat interface | AI SDK | Streaming hooks, Zod-validated tools, one language end to end |
+| Research or content pipeline needed this week, errors are cheap | CrewAI | Fastest route to a demo; move repeatable parts into Flows |
+| TypeScript front end, Python agent backend | AI SDK in front, LangGraph or ADK behind | Keep the boundary at HTTP and streamed events |
+| One agent, a handful of tools, an existing job runner | No framework | See below |
+
+## When to use no framework
+
+The loop is small. The version below is the whole control structure: call the model, run the tool calls it asks for, feed results back, stop on a step limit. The model call is a function you supply, so the code works with any provider SDK, and a scripted fake model makes it testable without spending a token.
+
+```ts
+type ToolCall = { id: string; name: string; args: unknown };
+type ModelTurn = { text: string; toolCalls: ToolCall[] };
+type Message =
+  | { role: "user" | "assistant"; content: string; toolCalls?: ToolCall[] }
+  | { role: "tool"; toolCallId: string; content: string };
+
+type Tool = { description: string; run: (args: unknown) => Promise<string> };
+
+type RunResult = {
+  text: string;
+  stopped: "done" | "step-limit";
+  messages: Message[];
+};
+
+export async function runAgent(opts: {
+  callModel: (messages: Message[], tools: Record<string, Tool>) => Promise<ModelTurn>;
+  tools: Record<string, Tool>;
+  prompt: string;
+  maxSteps?: number;
+}): Promise<RunResult> {
+  const { callModel, tools, prompt, maxSteps = 8 } = opts;
+  const messages: Message[] = [{ role: "user", content: prompt }];
+
+  for (let step = 0; step < maxSteps; step++) {
+    const turn = await callModel(messages, tools);
+    messages.push({ role: "assistant", content: turn.text, toolCalls: turn.toolCalls });
+    if (turn.toolCalls.length === 0) {
+      return { text: turn.text, stopped: "done", messages };
+    }
+    for (const call of turn.toolCalls) {
+      const tool = tools[call.name];
+      let content: string;
+      if (!tool) {
+        content = `Unknown tool "${call.name}". Available: ${Object.keys(tools).join(", ")}.`;
+      } else {
+        try {
+          content = await tool.run(call.args);
+        } catch (err) {
+          content = `Tool "${call.name}" failed: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
+      messages.push({ role: "tool", toolCallId: call.id, content });
+    }
+  }
+  return { text: "", stopped: "step-limit", messages };
+}
 ```
 
-Every framework listed above supports MCP:
-- **ADK:** Native MCP tool integration
-- **LangGraph:** Via `langchain-mcp-adapters`
-- **CrewAI:** Via LangChain tool bridge
-- **Vercel AI SDK:** Via `@ai-sdk/mcp`
+Errors return to the model as ordinary tool results, and a run that exhausts its steps reports `step-limit` instead of passing off half-finished work as an answer. What the sketch omits is the list of things that make a harness grow: argument validation against a schema, a token budget, persistence after every step, and traces. Those are the places a framework starts earning its fee, and the reason this section does not say "never".
 
-The practical implication: build your tool as an MCP server once, and it works with every agent framework. This is especially valuable for internal tools — write one MCP server for your database, and any agent in any framework can query it.
+Skipping a framework is the stronger choice when most of these hold:
 
-## Production patterns that transcend frameworks
+- A single agent with a short list of tools and one model provider.
+- Run state fits in one database row, and the team already operates a job runner or workflow engine, which handles retries, timeouts, and scheduling more thoroughly than an agent library does.
+- Nobody needs checkpointed human approval or a drawable graph.
+- The team would rather own the trace format than learn another vendor's.
 
-Regardless of which framework you choose, these patterns apply:
+Using a model SDK is not adopting an agent framework, and the AI SDK's `generateText` sits closer to the first category than the second. The failure to avoid is the opposite one: a framework brought in for a loop that was thirty lines, followed by months of fighting its abstractions to reach the raw prompts.
 
-**1. Step limits.** Always set a maximum iteration count. Agents can loop indefinitely on ambiguous tasks. 5-10 steps is reasonable for most use cases.
+## Next steps for depth
 
-**2. Structured output for tool calls.** Use JSON schema constraints (Gemini's `response_schema`, OpenAI's `response_format`) to ensure tool arguments parse correctly. Malformed tool calls are the #1 runtime failure.
-
-**3. Observability.** Log every step: the prompt, the model's reasoning, the tool call, and the result. You cannot debug agent failures without full traces.
-
-**4. Graceful degradation.** When a tool fails or times out, the agent should recover — not crash. Catch tool errors and feed them back as context: "The search tool returned an error. Try a different query or answer with available information."
-
-**5. Cost guardrails.** A runaway agent can burn through API credits fast. Track token usage per session and kill sessions that exceed a budget.
-
-## Decision framework
-
-| Factor | ADK | LangGraph | CrewAI | Vercel AI SDK |
-|--------|-----|-----------|--------|---------------|
-| Model lock-in | Gemini only | Any | Any | Any |
-| Control granularity | Medium | High | Low | Medium |
-| Multi-agent | Native | Manual (sub-graphs) | Native | Manual |
-| Streaming UI | No | No | No | Native |
-| Persistence | Vertex AI | Built-in | None | Manual |
-| TypeScript | Java/Python | Python | Python | TypeScript |
-| Time to prototype | Fast | Slow | Fastest | Fast |
-| Production readiness | High (GCP) | High | Medium | High (Vercel) |
-
-Pick based on your primary constraint:
-- **Deploying on GCP with Gemini?** → ADK
-- **Need deterministic flows with human gates?** → LangGraph
-- **Prototyping multi-role workflows fast?** → CrewAI
-- **Building a Next.js app with streaming?** → Vercel AI SDK
-
-## Conclusion
-
-The "best" agent framework doesn't exist. The best framework for *your* system depends on your deployment target, your team's language preference, how much control you need over execution flow, and whether you're building a chat interface or a background automation.
-
-Start with the simplest option that meets your constraints. Every framework can build the same agent — they just differ in how much of the orchestration you write yourself versus trust to the model. More control means more code but more predictability. Less control means faster iteration but harder debugging.
-
-The one universal recommendation: adopt MCP for your tool layer regardless of framework choice. It's the only standard that survives a framework migration.
+This page picks a framework, which is the easy question. The harder ones come afterward: how to budget context, where to put guardrails, how to evaluate a trajectory, how to roll an agent out. The [Agentic Workflows in Practice series](/series/agentic-workflows) works through the layers one at a time, starting with [the anatomy of an agentic workflow](/blog/anatomy-of-an-agentic-workflow), and [every post tagged agents](/blog/tags/agents) offers a shorter route to the same material.
