@@ -10,6 +10,11 @@
 !/content
 !/public
 !/package.json
+# The lockfile ships so Vercel installs the tested dependency tree instead of
+# re-resolving caret ranges. It must resolve only from registry.npmjs.org;
+# `npm run deploy:check` rejects it when it names an internal registry host.
+# scripts/ is intentionally not uploaded: no build input imports from it.
+!/package-lock.json
 !/next.config.ts
 !/tsconfig.json
 !/postcss.config.mjs
