@@ -16,7 +16,7 @@ export const siteConfig = {
   language: "en",
   jobTitle: "Senior Machine Learning Engineer",
   email: "manukothari@gmail.com",
-  avatar: "/manu-kothari.jpg",
+  avatar: "/images/manu-kothari-512.jpg",
   contentUpdated: "2026-12-01",
   rss: "/rss.xml",
   socials: {

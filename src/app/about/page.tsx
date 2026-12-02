@@ -24,7 +24,7 @@ export default function AboutPage() {
 
       <div className="not-prose flex flex-col sm:flex-row items-start gap-8 mb-10">
         <Image
-          src="/manu-kothari.jpg"
+          src="/images/manu-kothari-512.jpg"
           alt="Manu Kothari"
           width={180}
           height={180}
