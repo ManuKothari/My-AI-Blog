@@ -1,206 +1,281 @@
 ---
-title: "Shipping Agentic Workflows to Production: Observability, Budgets, Reliability, and Rollouts"
-description: "What separates an agent demo from a production service: tracing, run budgets, retries, resumable runs, staged rollouts, kill switches, and a checklist."
-date: "2026-12-02"
-tags: ["agentic-workflows", "Agents", "Production", "Observability"]
+title: "Shipping Agentic Workflows to Production: A Launch Review"
+description: "A launch-review runbook for agentic workflows: hung steps, kill switches, p95 run cost, prompt rollbacks, and an incident playbook, with TypeScript."
+date: "2026-11-24"
+updated: "2026-12-02"
+tags: ["agentic-workflows", "Agents", "Production", "Observability", "Reliability"]
 series: "Agentic Workflows in Practice"
 seriesOrder: 6
 ---
 
-*Part 6 of "Agentic Workflows in Practice". Previously: [Guardrails and Safe Autonomy for Agents](/blog/guardrails-and-safe-autonomy-for-agents), which bounded what an agent may do. This part covers running it, watching it, and changing it without breaking things.*
+*Part 6 of [Agentic Workflows in Practice](/series/agentic-workflows). Part 5 bounded what an agent may do. This part covers running it, stopping it, and changing it without breaking things.*
 
-A demo agent has one user, one happy path, and a developer watching the terminal. A production agent has thousands of runs, a long tail of inputs nobody anticipated, and no one watching. The model is the same in both cases. Everything around it is what changes, and that surrounding machinery decides whether the system earns trust or merely borrows it.
+Shipping agentic workflows to production comes down to a launch review that asks a short list of questions and accepts only mechanisms as answers. A hung step is cut off by a deadline the harness enforces. Any run can be stopped by a flag the agent cannot influence. The cost of a run has a ceiling derived from its limits and a p95 measured from traces. A bad prompt change reverts by moving a pointer instead of waiting for a deploy. The sections below pose those questions, answer each with a mechanism and code where code helps, and finish with an incident playbook and a map of the series.
 
-Agentic workloads are also unusually awkward to operate. Runs are long, non-deterministic, multi-step, and billed by the token. A single bad run can loop for an hour and spend a week's budget. The remedies are not exotic; they are the standard disciplines of distributed systems, applied to a component that occasionally improvises.
+Agent workloads make the review harder than it is for an ordinary service. Runs are long, non-deterministic, and billed by the token, and one bad run can loop for an hour. The remedies are the standard disciplines of distributed systems, applied to a component that occasionally improvises. Each answer ends with something to ask the team to show.
 
-## Observability: trace every step
+## What happens when a step hangs?
 
-When an agent produces a wrong result, the final output is the least informative artifact. The cause sits in the middle: a retrieval that returned the wrong document, a tool call with a subtly malformed argument, a context that dropped a crucial fact (the subject of the [context engineering](/blog/context-engineering-for-long-running-agents) part). Without a recorded trajectory, debugging is archaeology.
+A model call that never returns, a tool waiting on a dead socket, a sub-agent blocked on a lock: each holds a worker, a transcript, and a slice of budget until something intervenes. The deadline has to belong to the harness, and two common implementations fail. A time budget checked after each step cannot catch a step that never ends, because the check never runs. A timeout that only passes an abort signal to the callee depends on the callee honoring it, and plenty of client libraries do not.
 
-Record, for every run, a **trace** made of **spans**, one per model call and one per tool call:
-
-| Field | Why it earns its place |
-|---|---|
-| Run ID, parent span ID, step index | Reconstructs the tree, including sub-agents |
-| Prompt template version and rendered prompt | Distinguishes a prompt regression from an input change |
-| Model identifier and parameters | Explains behavior shifts after a model swap |
-| Tool name, arguments, result (redacted, size-capped) | Shows what the agent did and saw |
-| Latency per span | Locates the slow step, which is rarely the model |
-| Input and output token counts | Attributes cost to steps, not just to runs |
-| Outcome and error class | Enables aggregate failure analysis |
-
-Use **structured logs**: one JSON object per event, every event carrying the run ID. A run ID that appears in the agent's logs, the tool services' logs, and the downstream API calls turns "something went wrong around 14:02" into a single query. Propagate it as a header on every outbound call the tools make.
-
-Store full prompts and tool results with care. They are the most useful debugging data and the most sensitive; apply the redaction and access rules from the previous part, and set a retention period rather than keeping everything forever. OpenTelemetry's tracing model fits this shape well, and the conventions for generative AI spans are still maturing, so pin whichever attribute names are chosen and version them with the rest of the system.
-
-Traces also feed the evaluation loop. A failed production run, once anonymized, becomes a regression case for the harness described in [Evaluating Agent Trajectories](/blog/evaluating-agent-trajectories). The same approach applies to retrieval-heavy pipelines, as in the [RAG evaluation post](/blog/evaluating-rag-gemini-judge).
-
-## Cost and latency budgets
-
-Every run needs ceilings, enforced by code outside the model. A prompt that says "be efficient" is a wish. The ceilings that matter:
-
-- **Steps:** maximum model-and-tool iterations. Catches loops.
-- **Tokens:** cumulative input plus output. Catches context bloat and runaway sub-agents.
-- **Wall-clock time:** the run's total deadline. Catches stalls the other two miss.
-- **Spend:** optionally, a currency ceiling derived from tokens at the current price table. Pricing changes, so keep the table in configuration, not in code.
-
-Hitting a ceiling should end the run *gracefully*: return partial results with an explicit "stopped: budget" status, not a stack trace or, worse, a confident answer built from an incomplete investigation.
-
-Three levers reduce cost without lowering quality:
-
-1. **Caching.** Cache deterministic tool results by argument hash with a sensible TTL, and structure prompts so the stable prefix (instructions, tool definitions) stays identical across calls, which lets providers that support prompt caching reuse it. Verify the caching semantics of the specific provider before depending on them.
-2. **Model routing by step difficulty.** Classification, extraction, and formatting steps seldom need the most capable model; planning and judgment steps often do. Route per step, and let the evaluation harness decide where the cheaper model is good enough, using measured trajectories rather than intuition.
-3. **Shorter contexts.** Summarize or evict stale tool output. Tokens that are not sent cost nothing and cannot confuse anyone.
-
-The sketch below shows a run budget that throws a typed error and a retry wrapper with exponential backoff and full jitter. Both use only standard JavaScript and Node globals.
+The budget below separates admission from accounting. `admit()` runs before each step, so nothing starts once a limit is reached, and `record()` runs after. Tokens are known only after the fact, so a run can exceed `maxTokens` by one step's usage. Set the limit with that margin in mind.
 
 ```ts
-type Limits = { maxSteps: number; maxTokens: number; maxMs: number };
-
+// budget.ts
 export class BudgetExceeded extends Error {
-  constructor(readonly dimension: "steps" | "tokens" | "time", message: string) {
-    super(message);
+  constructor(readonly dimension: "steps" | "tokens" | "time") {
+    super(`budget exceeded: ${dimension}`);
     this.name = "BudgetExceeded";
   }
 }
 
+export interface Limits { maxSteps: number; maxTokens: number; maxMs: number }
+
 export class RunBudget {
   private steps = 0;
   private tokens = 0;
-  private readonly startedAt: number;
+  private readonly deadline: number;
 
   constructor(private readonly limits: Limits, private readonly now: () => number = Date.now) {
-    this.startedAt = now();
+    this.deadline = now() + limits.maxMs;
   }
 
-  /** Call once per model or tool step with the tokens that step consumed. */
-  charge(tokensUsed: number): void {
+  /** Call before each step. No new step starts once any limit is reached. */
+  admit(): void {
+    if (this.steps >= this.limits.maxSteps) throw new BudgetExceeded("steps");
+    if (this.tokens >= this.limits.maxTokens) throw new BudgetExceeded("tokens");
+    if (this.now() >= this.deadline) throw new BudgetExceeded("time");
+  }
+
+  /** Call after each step with the tokens it consumed. */
+  record(tokensUsed: number): void {
     this.steps += 1;
     this.tokens += tokensUsed;
-    if (this.steps > this.limits.maxSteps) {
-      throw new BudgetExceeded("steps", `step limit ${this.limits.maxSteps} exceeded`);
+  }
+
+  /** Time allowed for one attempt: the per-attempt cap, clipped to the run's remaining time. */
+  attemptMs(capMs: number): number {
+    const left = this.deadline - this.now();
+    if (left <= 0) throw new BudgetExceeded("time");
+    return Math.min(capMs, left);
+  }
+}
+```
+
+`attemptMs` clips any per-attempt timeout to the time left in the run, so a ten-second step timeout cannot outlive a run with two seconds remaining. The wrapper below enforces the deadline by racing the call against a timer, and it aborts the signal so a cooperative callee can release its connection.
+
+```ts
+// deadline.ts
+export class StepTimeout extends Error {
+  constructor(ms: number) {
+    super(`step exceeded ${ms}ms`);
+    this.name = "StepTimeout";
+  }
+}
+
+/** Rejects after `ms` even if `fn` ignores the signal; aborts the signal for callees that honor it. */
+export async function withDeadline<T>(
+  ms: number,
+  fn: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const ctl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new StepTimeout(ms);
+      ctl.abort(err);
+      reject(err);
+    }, ms);
+  });
+  try {
+    return await Promise.race([fn(ctl.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+```
+
+Aborting a signal does not undo remote work. A tool that already submitted a payment request has submitted it, which is why retries get their own question below. A dependency that fails repeatedly also deserves a circuit breaker: after a few consecutive failures, stop calling it for a cooling-off period and return a fast "tool unavailable" result, so the model can route around it instead of burning its step budget on a dead endpoint.
+
+Ask to see a test that plugs in a step that never resolves and asserts that the run ends as `stalled`, the status defined in the next answer, within the step timeout.
+
+## Who can stop a run, and how fast?
+
+Four mechanisms cover it: a global kill switch, per-tool disables, credential revocation, and budgets that stop runs on their own. The kill switch is a flag the orchestrator reads before every step. It belongs in a store that shares no failure domain with the agent, since a switch that depends on the system it controls fails along with it.
+
+Reading the flag raises a design question: what happens when the read fails? For a workflow with side effects, the safe answer is to halt, which makes the flag store a dependency whose outage stops every run. A short cache of the last known value rides out blips. The loop below halts on any failed read and reports one of four statuses, so partial work never masquerades as a finished answer.
+
+```ts
+// loop.ts
+import { BudgetExceeded, type RunBudget } from "./budget";
+import { StepTimeout, withDeadline } from "./deadline";
+
+export type RunStatus = "done" | "halted" | "budget" | "stalled";
+
+export async function runLoop(opts: {
+  budget: RunBudget;
+  isHalted: () => Promise<boolean>; // reads a flag store outside the agent's failure domain
+  step: (signal: AbortSignal) => Promise<{ done: boolean; tokens: number }>;
+  stepTimeoutMs: number;
+}): Promise<RunStatus> {
+  for (;;) {
+    let halted = true; // fail closed: an unreadable flag counts as a halt
+    try {
+      halted = await opts.isHalted();
+    } catch {
+      /* keep halted = true */
     }
-    if (this.tokens > this.limits.maxTokens) {
-      throw new BudgetExceeded("tokens", `token limit ${this.limits.maxTokens} exceeded`);
-    }
-    if (this.now() - this.startedAt > this.limits.maxMs) {
-      throw new BudgetExceeded("time", `time limit ${this.limits.maxMs}ms exceeded`);
+    if (halted) return "halted";
+
+    try {
+      opts.budget.admit();
+      const out = await withDeadline(opts.budget.attemptMs(opts.stepTimeoutMs), opts.step);
+      opts.budget.record(out.tokens);
+      if (out.done) return "done";
+    } catch (e) {
+      if (e instanceof BudgetExceeded) return "budget";
+      if (e instanceof StepTimeout) return "stalled";
+      throw e;
     }
   }
 }
 ```
 
-```ts
-type RetryOptions = {
-  attempts: number;     // total tries, including the first
-  baseMs: number;       // backoff base
-  capMs: number;        // ceiling on a single delay
-  timeoutMs: number;    // per-attempt timeout
-  isRetryable: (error: unknown) => boolean;
-};
+Stop latency has a ceiling that can be stated: the flag's cache lifetime plus the longest step, and `withDeadline` guarantees the second term. Interrupting a step in flight needs the step to poll the flag, or the harness to abort the signal when the flag flips. That is extra machinery, and it pays only when steps run for minutes.
 
+Per-tool disables cover the case where one integration misbehaves and the workflow should live on: a deny rule in the part 5 policy gate cuts the tool in one line. Credential revocation covers the case where the agent itself is suspect, and task-scoped credentials make it cheap, since revoking one token touches one workflow. All three share a failure mode. A control that has never been exercised is a belief, so rehearse the switch on a schedule, in production, with a canary workflow.
+
+Ask for a drill log with timings from flag flip to last tool call.
+
+## Is it safe to retry a failed step?
+
+Only when repeating the call is harmless. Give every mutating tool an idempotency key derived from the run ID and step index, and have the service deduplicate on it. Without the key, a retry after a lost response sends the second email or creates the second invoice. Retry only plausibly transient errors (timeouts, rate limits, 5xx responses), and never validation errors, policy denials, or `BudgetExceeded`, which would turn the retry loop into an opponent of the budget. Exponential backoff spaces attempts out, and full jitter keeps a thousand simultaneous failures from retrying in lockstep and rebuilding the outage. Honor `Retry-After` when the provider sends one.
+
+```ts
+// retry.ts
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** Exponential backoff with full jitter. `fn` should build a fresh deadline on every call. */
 export async function withRetry<T>(
-  fn: (signal: AbortSignal) => Promise<T>,
-  opts: RetryOptions,
+  opts: { attempts: number; baseMs: number; capMs: number; isRetryable: (e: unknown) => boolean },
+  fn: () => Promise<T>,
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await fn(AbortSignal.timeout(opts.timeoutMs));
+      return await fn();
     } catch (error) {
-      const last = attempt >= opts.attempts - 1;
-      if (last || !opts.isRetryable(error)) throw error;
-      const ceiling = Math.min(opts.capMs, opts.baseMs * 2 ** attempt);
-      await sleep(Math.random() * ceiling); // full jitter
+      if (attempt >= opts.attempts - 1 || !opts.isRetryable(error)) throw error;
+      await sleep(Math.random() * Math.min(opts.capMs, opts.baseMs * 2 ** attempt));
     }
+  }
+}
+
+// Each attempt gets a fresh deadline, clipped to the time left in the run:
+// withRetry(
+//   { attempts: 3, baseMs: 200, capMs: 5_000, isRetryable },
+//   () => withDeadline(budget.attemptMs(10_000), (signal) => callTool(args, signal)),
+// );
+```
+
+Because `attemptMs` runs again inside every attempt, the time left in the run decides when retrying stops. When it runs out, `attemptMs` throws `BudgetExceeded`, `isRetryable` rejects it, and the loop ends.
+
+Ask for a duplicate-delivery test: the same mutating call twice with one key, and a single effect.
+
+## What happens when the process dies mid-run?
+
+Deploys, crashes, and quota errors will interrupt long runs, and a request for approval can leave a run waiting for hours. Both need the same mechanism. Persist a checkpoint after each completed step (message history, tool results, plan state) and load the latest one on restart. A run paused for a human holds no lock and consumes no compute: it serializes its checkpoint and wakes on the decision.
+
+Resuming at step n may replay the step that was in flight when the process died. The replay sends the same idempotency key, and the service answers from its record. Checkpoints and idempotent tools work only as a pair.
+
+Approval queues need the care of any work queue: an owner, an age limit after which a request escalates or expires, and metrics for depth, oldest item, and approval rate. A rate near 100 percent suggests a noisy gate that trains reviewers to rubber-stamp it, the failure mode from part 5, while a rising rejection rate points at a prompt or model regression. Reviewer decisions, with their reasons, double as labeled data for the evaluation set.
+
+Ask for a test that kills a run mid-step and shows it resuming without repeating an effect.
+
+## What does one run cost at the 95th percentile?
+
+Averages mislead because long runs cost disproportionately more. Every step re-sends the transcript, so for a base prompt of b tokens that grows by g tokens per step, n steps send
+
+$$
+nb + g\,\frac{n(n-1)}{2}
+$$
+
+input tokens in total. With illustrative figures of b = 6,000 and g = 1,500, a run capped at 8 steps sends 90,000 input tokens, and a cap of 20 sends 405,000: 4.5 times the cost for 2.5 times the steps. The figures are synthetic, and the quadratic term is not. Multiply by the current price table, kept in configuration because prices change, and add output tokens separately. The step cap is a cost control as much as a loop guard.
+
+```ts
+// cost.ts
+/** Input tokens for n steps when every step re-sends the whole transcript. */
+export function inputTokens(n: number, base: number, growthPerStep: number): number {
+  return n * base + (growthPerStep * n * (n - 1)) / 2;
+}
+
+/** Nearest-rank percentile of observed values; p is in (0, 100]. */
+export function percentile(values: number[], p: number): number {
+  if (values.length === 0) throw new RangeError("no samples");
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.ceil((p / 100) * sorted.length);
+  return sorted[rank - 1] as number;
+}
+```
+
+The formula gives the ceiling the limits allow. The traces give what runs actually cost. Record tokens and cost per run, group by workflow and release, and report p50, p95, and the maximum. With only 100 runs the p95 sits next to the five most expensive, so a handful of outliers can move it; treat early readings as rough and widen the window. Set the token limit between the p95 and the point at which a run is surely broken, and alert on the budget-hit rate. A rising rate means either the limit is too tight or the workflow is regressing, and a split by release says which.
+
+Three levers lower cost without lowering quality. Cache deterministic tool results by argument hash, and keep the prompt prefix byte-stable so provider-side prompt caching can apply, after verifying how the provider defines it. Route steps by difficulty, letting measured trajectories rather than intuition decide where a cheaper model suffices. Shorten contexts by clearing stale tool output, as part 2 describes.
+
+Ask for p50, p95, and maximum cost per run by release, plus a forced-loop test that ends with a budget status.
+
+## Can a failed run be reconstructed afterward?
+
+When an agent returns a wrong result, the final output is the least informative artifact. The cause sits in the middle: a retrieval that returned the wrong document, a tool call with a subtly malformed argument, a context that dropped a needed fact. Without a recorded trajectory, debugging is archaeology.
+
+Record one trace per run with a span for every model call and tool call. Each span carries the run ID, parent span, and step index; the release ID and rendered prompt; the model identifier and parameters; the tool name, arguments, and result (redacted and size-capped); latency; input and output tokens; and an outcome with an error class. Log structured events with the run ID in every one, and pass the ID as a header on each outbound call the tools make, so "something went wrong around 14:02" becomes a single query.
+
+Prompts and tool results are the most useful debugging data and the most sensitive, so apply the redaction and access rules from part 5 and set a retention period instead of keeping everything. OpenTelemetry's tracing model fits this shape, but its conventions for generative AI spans have been changing, so pin the attribute names in use and version them with the rest of the system.
+
+Pick a failed run at random and ask for its reconstruction from traces alone.
+
+## How is a bad prompt change rolled back?
+
+Agent behavior is a function of prompts, tool schemas, tool implementations, the model, and configuration. Change one and the others may break: a renamed tool parameter silently invalidates a prompt that mentions it, and a tightened prompt may pass yesterday's evals and fail tomorrow's. The release unit is therefore the combination, and rollback means moving a pointer back to the previous one. The identifiers below are illustrative.
+
+```json
+{
+  "current": "r42",
+  "previous": "r41",
+  "releases": {
+    "r42": { "prompts": "<commit sha>", "tools": "<schema hash>", "model": "<dated snapshot id>", "evalReport": "evals/r42.json" },
+    "r41": { "prompts": "<commit sha>", "tools": "<schema hash>", "model": "<dated snapshot id>", "evalReport": "evals/r41.json" }
   }
 }
 ```
 
-Two properties matter here. `BudgetExceeded` must be excluded from `isRetryable`, or the retry wrapper will fight the budget. And `fn` receives an `AbortSignal`, so a timed-out attempt can actually cancel its request instead of leaving it running in the background.
+The orchestrator reads `current` when a run starts, so rollback is a one-line edit with no deploy. Runs already in flight finish under the release they began with, and the release ID travels in the checkpoint, because a checkpoint written under r42 and resumed under r41 is a migration hazard. The design has a price: prompts that change without a deploy also change without a code review, so the manifest needs the same review rules as code. Pin model versions to dated snapshots where the provider offers them. An unpinned alias can change underneath a release and make a regression impossible to attribute.
 
-## Reliability
+Staged rollout makes rollback rarer. Offline evals cannot reproduce production traffic. In shadow mode the new release processes real inputs alongside the incumbent, with effects suppressed through stubs or read-only credentials, and trajectories, costs, and outcomes are compared. In a canary, a small slice of traffic gets real effects while success rate, budget-hit rate, approval rejection rate, cost per run, and latency percentiles are watched against thresholds. Ramp in steps, with automatic rollback if any threshold trips. Write the thresholds before the rollout begins, because thresholds invented after the dashboard turns red bend toward the release. The suite from [Evaluating Agent Trajectories](/blog/evaluating-agent-trajectories) runs against the exact combination before any of this starts.
 
-Agents compose unreliable parts: network calls, third-party APIs, and a model that sometimes returns malformed output. Five patterns do most of the work.
+Rehearse the rollback and check that new runs carry the previous release ID.
 
-**Idempotent tools.** Retries are only safe if repeating a call is harmless. Give every mutating tool an idempotency key derived from the run ID and step index, and have the service deduplicate on it. Without this, a retry after a lost response sends the second email, or creates the second invoice.
+## Incident playbook
 
-**Retries with backoff and jitter.** Retry only errors that are plausibly transient (timeouts, rate limits, 5xx responses), never validation errors or policy denials. Exponential backoff spaces attempts out; jitter keeps a thousand simultaneous failures from retrying in lockstep and re-creating the outage. Respect a `Retry-After` header when the provider sends one.
+Agents fail in ways that compound: a loop that keeps spending, a tool that keeps writing, an injection that keeps exfiltrating. The first move in every case stops the damage without needing the agent's cooperation. Diagnosis comes second.
 
-**Timeouts everywhere.** Each model call, tool call, and run needs its own deadline. A missing timeout is a latent hang, and a hang inside an agent loop holds a worker, a lock, and often a budget.
+| Symptom | First move | Scope with | Repair |
+|---|---|---|---|
+| A run loops and spends | Flip the kill switch; lower the step and token caps | Runs above the step cap, grouped by release ID | Check idempotency keys for duplicated effects; fix the stop condition |
+| A tool writes wrong data | Add a deny rule for the tool in the gate | Tool-call spans for that tool since the release time | Reverse each write from its recorded arguments, using a snapshot or a soft-delete restore |
+| Suspected injection or exfiltration | Halt, revoke the session's credentials, cut egress | The tool result that carried the text, plus outbound calls from that run | Rotate any credential the agent could read; add the content as a regression case |
+| Quality drops after a release | Point `current` at the previous release | Trajectories and rejection rates split by release ID | Re-run affected work under the old release where effects allow |
+| A dependency is down | Confirm the circuit breaker opened | Error class by tool | Resume checkpointed runs once it recovers |
 
-**Circuit breakers.** When a dependency fails repeatedly, stop calling it for a cooling-off period and let the agent receive a fast, explicit "tool unavailable" result. The model can then route around it or end the run with a clear status, instead of burning its step budget on a dead endpoint.
+The sequence repeats across rows: stop, scope, contain, repair, encode. Scoping depends on the run ID, which leads from a symptom to the affected runs, and the recorded tool calls name the side effects that need reversing. The reversibility measures from part 5 decide whether repair takes minutes or a week. Encoding means the incident becomes a regression case before the postmortem closes.
 
-**Resumable runs.** Long runs will be interrupted by deploys, crashes, and quota errors. Persist a checkpoint after each completed step: the message history, tool results, and the plan state. On restart, load the latest checkpoint and continue. Checkpointing and idempotent tools reinforce each other, since resuming at step *n* may replay the step that was in flight when the process died.
+## How the six parts fit together
 
-## Human-in-the-loop operations
+Every question above had an answer only because an earlier part made it answerable.
 
-Approval gates from the previous part become an operational surface once real volume arrives. They need an owner, a queue, and service levels: who sees a pending approval, how long a run waits before it times out or escalates, and what the agent does while paused. A paused run should hold no locks and consume no compute; it should serialize its checkpoint and wake on a decision.
+1. [Anatomy of an Agentic Workflow](/blog/anatomy-of-an-agentic-workflow) builds the loop from a naive version into a bounded, resumable harness: step and token budgets, actionable tool errors, a checkpoint after every step, and a verifier that decides when a run is done.
+2. [Context Engineering for Long-Running Agents](/blog/context-engineering-for-long-running-agents) argues that context is a budget, not a buffer, and orders the fixes by how much each destroys. Its quadratic input arithmetic, with a different synthetic example, backs the cost formula above.
+3. [Orchestrating Multi-Agent Workflows](/blog/orchestrating-multi-agent-workflows) runs one pull-request review through four orchestration patterns, states when each pays off and what it costs, and ends with a task-graph executor.
+4. [Evaluating Agent Trajectories](/blog/evaluating-agent-trajectories) scores 15 synthetic runs by hand: final-state checks, deterministic step checks, pass@k against pass^k, and judge calibration. Its tiered regression suite is the gate in front of every release.
+5. [Guardrails and Safe Autonomy for Agents](/blog/guardrails-and-safe-autonomy-for-agents) maps what an agent can reach and what can steer it, then builds a fail-closed policy gate and a launch checklist.
 
-Track the approval queue like any other work queue: depth, age of the oldest item, and the approve/reject ratio. A ratio near 100% approved suggests the gate is too noisy and may be training reviewers to rubber-stamp it; a rising rejection rate suggests a prompt or model regression. Reviewer decisions, with their reasons, are also high-quality labeled data for the evaluation set.
-
-## Version prompts, tools, and evals together
-
-An agent's behavior is a function of its prompts, tool schemas, tool implementations, model, and configuration. Change any one and the others may break: a renamed tool parameter silently invalidates a prompt that mentions it; a tightened prompt may pass yesterday's evals and fail tomorrow's.
-
-Treat these as one release unit. Keep prompts in the repository, give each release a single version identifier, stamp it on every trace, and run the full evaluation suite against the *combination* before it ships. Pin model versions explicitly where the provider permits it, because an unpinned alias can change underneath a release and make a regression impossible to attribute.
-
-## Rollouts: shadow, canary, then everyone
-
-Offline evals cannot reproduce the full diversity of production traffic, so release in stages:
-
-1. **Shadow.** The new version processes real inputs in parallel, its outputs recorded but never acted upon. Compare trajectories, costs, and outcomes against the incumbent. Because side effects are suppressed, shadow mode needs tool stubs or read-only credentials for anything that mutates state.
-2. **Canary.** Route a small slice of traffic to the new version with real effects. Watch success rate, budget-hit rate, approval rejection rate, cost per run, and latency percentiles against predefined thresholds.
-3. **Ramp.** Increase in steps, with an automatic rollback if any threshold trips.
-
-Decide the thresholds before the rollout begins. Thresholds invented after the dashboard turns red tend to bend toward the release.
-
-## Incident response and kill switches
-
-Agents fail in ways that compound: a loop that keeps spending, a tool misuse that keeps writing, an injection that keeps exfiltrating. The first response to any of these must be fast and must not depend on the agent's cooperation.
-
-- **A global kill switch**, checked by the orchestrator before every step, that halts new runs and stops in-flight ones at the next boundary. It should live in a flag store that does not share a failure domain with the agent.
-- **Per-tool disables**, so a misbehaving integration can be cut without taking down the whole workflow. Combined with the policy gate, this is a one-line deny rule.
-- **Credential revocation**, practiced in advance. Task-scoped credentials make this cheap, since revoking one token affects one workflow.
-- **Replay from traces.** The run ID leads straight to the affected runs, and the recorded tool calls identify exactly which side effects need reversing, which the reversibility measures from part 5 make possible.
-
-A kill switch that has never been exercised is a belief. Test it on a schedule, in production, with a canary workflow.
-
-## Pre-launch checklist
-
-| Area | Check | Evidence |
-|---|---|---|
-| Observability | Every step traced with run ID, versions, tokens, latency | A sample trace reconstructs a full run |
-| Budgets | Step, token, time ceilings enforced in code | A forced loop terminates with a budget status |
-| Reliability | Mutating tools idempotent; retries scoped to transient errors | Duplicate-delivery test produces one effect |
-| Reliability | Timeouts and circuit breakers on every dependency | A stubbed outage fails fast |
-| Recovery | Checkpoint and resume tested | A killed run resumes without repeating effects |
-| Safety | Policy gate fails closed; secrets absent from prompts and logs | Denial tests and a log scan pass |
-| Human oversight | Approval queue has an owner, an SLA, and a timeout path | An approval left idle escalates |
-| Evaluation | Suite run against the exact release combination | Report attached to the release |
-| Rollout | Shadow and canary plan with predefined thresholds | Written rollback criteria |
-| Incident | Kill switch and credential revocation rehearsed | Drill log with timings |
-
-## The series in six moves
-
-The six parts form one argument: an agentic workflow is a system, and treating it as a prompt is the root of most disappointments.
-
-1. [Anatomy of an Agentic Workflow](/blog/anatomy-of-an-agentic-workflow) decomposed an agent into model, tools, state, and stop conditions, separated the model from the harness around it, and framed when an agent beats a fixed workflow.
-2. [Context Engineering for Long-Running Agents](/blog/context-engineering-for-long-running-agents) treated the context window as a budget, choosing at each step whether to include, retrieve, compact, or offload information.
-3. [Orchestrating Multi-Agent Workflows](/blog/orchestrating-multi-agent-workflows) examined when decomposition across agents pays for its coordination cost.
-4. [Evaluating Agent Trajectories](/blog/evaluating-agent-trajectories) moved measurement from final answers to the path taken.
-5. [Guardrails and Safe Autonomy for Agents](/blog/guardrails-and-safe-autonomy-for-agents) bounded the damage with layered, deterministic controls.
-6. This part supplied the operating discipline: traces, budgets, reliability, rollouts, and the means to stop everything.
-
-The through-line is that capability is the cheap part. The model improves on someone else's schedule; context discipline, evaluation, guardrails, and operations are the work an engineering team actually owns, and they are what turns an impressive demonstration into a service that can be left running overnight.
-
-## Key takeaways
-
-- Trace every model and tool step under a run ID, stamped with prompt, tool, and model versions.
-- Enforce step, token, and time ceilings in code, and end runs gracefully with a partial-result status.
-- Cache, route by step difficulty, and shorten contexts before reaching for a bigger budget.
-- Make mutating tools idempotent before adding retries; retry only transient errors, with exponential backoff and jitter.
-- Checkpoint after each step so runs can resume after crashes and deploys.
-- Version prompts, tools, and evals as one release, and ship through shadow and canary stages with thresholds set in advance.
-- Build and rehearse the kill switch before it is needed.
+Capability is the cheap part of all this, and it improves on someone else's schedule. Context discipline, evaluation, guardrails, and operations belong to the team shipping the system, and they separate a demonstration from a service that can run overnight unattended. Related posts are collected under the [agentic workflows topic hub](/blog/tags/agentic-workflows).
