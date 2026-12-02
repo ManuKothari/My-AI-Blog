@@ -25,9 +25,16 @@ describe("topics index page", () => {
 });
 
 describe("tag page", () => {
+  it("lists the agentic workflows hub on the topics index", async () => {
+    render(await TagsPage());
+    expect(
+      screen.getByRole("link", { name: "Agentic Workflows" }).getAttribute("href"),
+    ).toBe("/blog/tags/agentic-workflows");
+  });
+
   it("still emits every legacy lowercase tag", async () => {
     const tags = (await generateStaticParams()).map((p) => p.tag);
-    expect(tags.length).toBe(18);
+    expect(tags.length).toBe(22);
     expect(tags).toContain("google adk");
     expect(tags.every((t) => t === t.toLowerCase())).toBe(true);
   });

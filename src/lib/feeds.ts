@@ -70,12 +70,17 @@ ${items}
 `;
 }
 
+type LlmsLink = { title: string; path: string; description: string };
+
 export function buildLlmsTxt({
   posts,
   pages,
+  topics = [],
 }: {
   posts: PostMeta[];
-  pages: { title: string; path: string; description: string }[];
+  pages: LlmsLink[];
+  /** Curated topic hubs, listed between Writing and Pages. */
+  topics?: LlmsLink[];
 }): string {
   const link = (title: string, path: string, description: string) =>
     `- [${title}](${absoluteUrl(path)}): ${description}`;
@@ -88,6 +93,14 @@ export function buildLlmsTxt({
     "",
     ...posts.map((p) => link(p.title, `/blog/${p.slug}`, p.description)),
     "",
+    ...(topics.length > 0
+      ? [
+          "## Topics",
+          "",
+          ...topics.map((t) => link(t.title, t.path, t.description)),
+          "",
+        ]
+      : []),
     "## Pages",
     "",
     ...pages.map((p) => link(p.title, p.path, p.description)),

@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { getAllPosts } from "@/lib/posts";
 import { getAllSeries } from "@/lib/post-relations";
-import { getTagSummaries, isIndexableTag, tagHref } from "@/lib/topics";
+import { getTagSummaries, getTopicHub, isIndexableTag, tagHref } from "@/lib/topics";
 import { profile } from "@/lib/profile";
 import { personSchema, webSiteSchema } from "@/lib/json-ld";
 import FollowCta from "./components/FollowCta";
@@ -12,6 +12,8 @@ import PostList from "./components/PostList";
 
 const LATEST_COUNT = 5;
 const PROJECT_COUNT = 3;
+/** Topic hub promoted as the home page's "Start here" entry point. */
+const FEATURED_TAG = "agentic-workflows";
 
 const moreLink =
   "text-sm font-medium text-accent underline-offset-4 hover:underline";
@@ -53,6 +55,10 @@ export default async function Home() {
     ...summaries.filter((t) => !t.hub),
   ];
   const projects = profile.projects.slice(0, PROJECT_COUNT);
+  const hub = getTopicHub(FEATURED_TAG);
+  const first = posts.find((p) => p.slug === hub?.startHere[0]);
+  const featured =
+    hub && first ? { hub, first, name: first.series ?? hub.title } : null;
 
   return (
     <>
@@ -67,6 +73,31 @@ export default async function Home() {
             </Link>
           }
         >
+          {featured ? (
+            <section
+              aria-labelledby="start-here-heading"
+              className="mb-8 rounded-lg border border-border p-5"
+            >
+              <p id="start-here-heading" className="kicker mb-2">
+                Start here
+              </p>
+              <h3 className="font-semibold tracking-tight">
+                <Link
+                  href={`/blog/${featured.first.slug}`}
+                  className="transition-colors hover:text-accent"
+                >
+                  {featured.name}
+                </Link>
+              </h3>
+              <p className="mt-2 text-sm text-muted">{featured.hub.intro}</p>
+              <Link
+                href={tagHref(featured.hub.tag)}
+                className={`${moreLink} mt-3 inline-block`}
+              >
+                Explore the topic &rarr;
+              </Link>
+            </section>
+          ) : null}
           <PostList posts={posts.slice(0, LATEST_COUNT)} variant="compact" showTags={false} headingLevel={3} />
         </Section>
 

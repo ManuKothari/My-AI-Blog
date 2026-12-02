@@ -97,4 +97,22 @@ describe("buildLlmsTxt", () => {
     expect(txt).toContain("https://manukothari.com/rss.xml");
     expect(txt).toContain("https://manukothari.com/sitemap.xml");
   });
+
+  it("lists topic hubs under a Topics section when provided", () => {
+    const txt = buildLlmsTxt({
+      posts: [post()],
+      pages: [],
+      topics: [
+        { title: "Agentic Workflows", path: "/blog/tags/agentic-workflows", description: "Six parts" },
+      ],
+    });
+    expect(txt).toContain("## Topics");
+    expect(txt).toContain(
+      "- [Agentic Workflows](https://manukothari.com/blog/tags/agentic-workflows): Six parts",
+    );
+  });
+
+  it("omits the Topics section when none are given", () => {
+    expect(buildLlmsTxt({ posts: [post()], pages: [] })).not.toContain("## Topics");
+  });
 });

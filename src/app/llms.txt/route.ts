@@ -1,5 +1,6 @@
 import { buildLlmsTxt } from "@/lib/feeds";
 import { getAllPosts } from "@/lib/posts";
+import { TOPIC_HUBS, tagHref } from "@/lib/topics";
 
 export const dynamic = "force-static";
 
@@ -27,7 +28,12 @@ const PAGES = [
 ];
 
 export async function GET() {
-  const body = buildLlmsTxt({ posts: await getAllPosts(), pages: PAGES });
+  const topics = TOPIC_HUBS.map((hub) => ({
+    title: hub.title,
+    path: tagHref(hub.tag),
+    description: hub.intro,
+  }));
+  const body = buildLlmsTxt({ posts: await getAllPosts(), pages: PAGES, topics });
   return new Response(body, {
     headers: {
       "Content-Type": "text/plain; charset=utf-8",

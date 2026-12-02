@@ -25,6 +25,21 @@ export const TOPIC_HUBS = [
     ],
   },
   {
+    tag: "agentic-workflows",
+    title: "Agentic Workflows",
+    kicker: "Topic hub",
+    intro:
+      "How to build agentic workflows that survive production: the loop and its harness, context engineering, multi-agent orchestration, trajectory evaluation, guardrails, and shipping. The six posts form the Agentic Workflows in Practice series and read best in order.",
+    startHere: [
+      "anatomy-of-an-agentic-workflow",
+      "context-engineering-for-long-running-agents",
+      "orchestrating-multi-agent-workflows",
+      "evaluating-agent-trajectories",
+      "guardrails-and-safe-autonomy-for-agents",
+      "shipping-agentic-workflows-to-production",
+    ],
+  },
+  {
     tag: "agents",
     title: "Agentic AI",
     kicker: "Topic hub",

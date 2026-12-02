@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { getAllPostSlugs } from "@/lib/posts";
+import { getAllPosts, getAllPostSlugs } from "@/lib/posts";
 import {
   TOPIC_HUBS,
   getTagSummaries,
@@ -47,6 +47,34 @@ describe("getTagSummaries", () => {
     ]);
     expect(summaries[0].hub?.tag).toBe("rag");
     expect(summaries[3].hub).toBeUndefined();
+  });
+});
+
+describe("agentic-workflows hub", () => {
+  const hub = TOPIC_HUBS.find((h) => h.tag === "agentic-workflows");
+
+  it("is an indexable hub listing the six series parts in order", async () => {
+    expect(hub?.startHere).toEqual([
+      "anatomy-of-an-agentic-workflow",
+      "context-engineering-for-long-running-agents",
+      "orchestrating-multi-agent-workflows",
+      "evaluating-agent-trajectories",
+      "guardrails-and-safe-autonomy-for-agents",
+      "shipping-agentic-workflows-to-production",
+    ]);
+    expect(isIndexableTag("agentic-workflows", 1)).toBe(true);
+  });
+});
+
+describe("real content", () => {
+  it("has 12 posts and a contiguous 1-6 Agentic Workflows series", async () => {
+    const posts = await getAllPosts();
+    expect(posts).toHaveLength(12);
+    const orders = posts
+      .filter((p) => p.series === "Agentic Workflows in Practice")
+      .map((p) => p.seriesOrder)
+      .sort();
+    expect(orders).toEqual([1, 2, 3, 4, 5, 6]);
   });
 });
 

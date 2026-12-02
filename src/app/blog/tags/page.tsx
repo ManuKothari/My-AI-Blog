@@ -10,7 +10,7 @@ import PageHeader from "../../components/PageHeader";
 export const metadata: Metadata = buildPageMetadata({
   title: "Topics",
   description:
-    "Browse writing by topic: curated hubs for RAG, agents, evaluation, and Gemini, plus every tag.",
+    "Browse writing by topic: curated hubs for RAG, agentic workflows, agents, evaluation, and Gemini, plus every tag.",
   path: "/blog/tags",
 });
 
