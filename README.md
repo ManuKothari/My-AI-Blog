@@ -23,6 +23,16 @@ npm run test:watch
 
 Tests live in `__tests__/`, mirroring the source path, and run on Vitest with React Testing Library. Vitest cannot render async Server Components, so server-rendered output is verified by the site audit below.
 
+## Authoring posts
+
+Posts are MDX files in `content/posts/`. Frontmatter is validated at build time, so a malformed post fails the build instead of shipping.
+
+- Required fields: `title`, `description`, `date` (`YYYY-MM-DD`), `tags`.
+- Optional fields: `updated` (`YYYY-MM-DD`), `series` (a shared series name), `seriesOrder` (a positive integer).
+- The filename is the URL slug and must never change.
+- `##` and `###` headings feed the table of contents.
+- Inline math uses `$$...$$`; a single `$` is plain text, so prices such as `$0.003` render as written.
+
 ## Site audit
 
 `npm run audit:site` crawls the sitemap and the legacy URL inventory on a running server, then checks canonical links, Open Graph tags, JSON-LD, feed autodiscovery, in-page anchors, forbidden domains, and HTTP status.

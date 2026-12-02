@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { estimateReadingTime, extractHeadings } from "@/lib/posts";
+import { describe, expect, it, vi } from "vitest";
+import {
+  estimateReadingTime,
+  extractHeadings,
+  formatPostDate,
+  loadPostMeta,
+  parsePost,
+} from "@/lib/posts";
 
 describe("estimateReadingTime", () => {
   it.each([
@@ -66,5 +72,132 @@ describe("extractHeadings", () => {
       (h) => h.level,
     );
     expect(levels).toEqual([2, 3]);
+  });
+});
+
+const fm = (lines: string[], body = "Body text here.") =>
+  `---\n${lines.join("\n")}\n---\n\n${body}\n`;
+
+const VALID = [
+  'title: "A Title"',
+  'description: "A description."',
+  'date: "2026-05-20"',
+  'tags: ["RAG"]',
+];
+
+describe("parsePost", () => {
+  it("prefers the filename slug over a frontmatter slug", () => {
+    const post = parsePost("real-slug", fm([...VALID, 'slug: "other"']));
+    expect(post.slug).toBe("real-slug");
+  });
+
+  it("defaults missing tags to an empty list", () => {
+    const post = parsePost(
+      "a-post",
+      fm(['title: "T"', 'description: "D"', 'date: "2026-05-20"']),
+    );
+    expect(post.tags).toEqual([]);
+  });
+
+  it("reads optional updated, series, and seriesOrder", () => {
+    const post = parsePost(
+      "a-post",
+      fm([
+        ...VALID,
+        "updated: 2026-06-01",
+        'series: "Production RAG"',
+        "seriesOrder: 2",
+      ]),
+    );
+    expect(post.updated).toBe("2026-06-01");
+    expect(post.series).toBe("Production RAG");
+    expect(post.seriesOrder).toBe(2);
+  });
+
+  it("normalizes an unquoted YAML date to its UTC calendar date", () => {
+    const post = parsePost(
+      "a-post",
+      fm(['title: "T"', 'description: "D"', "date: 2026-05-20"]),
+    );
+    expect(post.date).toBe("2026-05-20");
+  });
+
+  it.each([
+    ["missing title", ['description: "D"', 'date: "2026-05-20"'], "title"],
+    [
+      "empty description",
+      ['title: "T"', 'description: ""', 'date: "2026-05-20"'],
+      "description",
+    ],
+    [
+      "unparseable date",
+      ['title: "T"', 'description: "D"', 'date: "soon"'],
+      "date",
+    ],
+    [
+      "impossible date",
+      ['title: "T"', 'description: "D"', 'date: "2026-02-31"'],
+      "date",
+    ],
+    ["updated 2026-13-45", [...VALID, 'updated: "2026-13-45"'], "updated"],
+    ["updated May 2026", [...VALID, 'updated: "May 2026"'], "updated"],
+    ["seriesOrder 0", [...VALID, "seriesOrder: 0"], "seriesOrder"],
+    ["seriesOrder -1", [...VALID, "seriesOrder: -1"], "seriesOrder"],
+    ["seriesOrder 1.5", [...VALID, "seriesOrder: 1.5"], "seriesOrder"],
+    ['seriesOrder "2"', [...VALID, 'seriesOrder: "2"'], "seriesOrder"],
+  ])("rejects invalid frontmatter: %s", (_label, lines, field) => {
+    expect(() => parsePost("bad-post", fm(lines))).toThrowError(
+      new RegExp(`bad-post.*${field}|${field}.*bad-post`),
+    );
+  });
+
+  it("word count excludes fenced code blocks", () => {
+    const body = "one two three\n\n```ts\nconst a = 1; more words here\n```\n";
+    expect(parsePost("a-post", fm(VALID, body)).wordCount).toBe(3);
+  });
+});
+
+describe("formatPostDate", () => {
+  it("renders the calendar date in UTC", () => {
+    expect(formatPostDate("2026-05-20")).toBe("May 20, 2026");
+    expect(formatPostDate("2026-01-01")).toBe("January 1, 2026");
+  });
+});
+
+describe("loadPostMeta", () => {
+  const source = async () => fm(VALID);
+
+  it.each(["../secrets", "Bad Slug"])(
+    "returns null for invalid slug %j without reading",
+    async (slug) => {
+      const read = vi.fn(source);
+      expect(await loadPostMeta(slug, read)).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns null when the file is missing", async () => {
+    const read = async () => {
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    };
+    expect(await loadPostMeta("gone", read)).toBeNull();
+  });
+
+  it("propagates other read errors", async () => {
+    const read = async () => {
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    };
+    await expect(loadPostMeta("locked", read)).rejects.toThrow("denied");
+  });
+
+  it("rejects bad frontmatter, naming the slug and the field", async () => {
+    const read = async () => fm(['description: "D"', 'date: "2026-05-20"']);
+    await expect(loadPostMeta("broken-post", read)).rejects.toThrow(
+      /broken-post.*title|title.*broken-post/,
+    );
+  });
+
+  it("returns parsed metadata for a valid post", async () => {
+    expect((await loadPostMeta("ok-post", source))?.slug).toBe("ok-post");
   });
 });
