@@ -1,5 +1,11 @@
 import { google } from "@ai-sdk/google";
-import { embed } from "ai";
+import { embedMany } from "ai";
+import {
+  EMBEDDING_DIMENSIONS,
+  EMBEDDING_MODEL_ID,
+  EMBEDDING_TASK_TYPE,
+  EMBEDDING_UNAVAILABLE_MESSAGE,
+} from "@/lib/embedding-model";
 import { getAllPosts } from "@/lib/posts";
 
 type EmbeddingPoint = {
@@ -75,16 +81,19 @@ export async function GET() {
   try {
     const posts = await getAllPosts();
 
-    const embeddings = await Promise.all(
-      posts.map(async (post) => {
-        const text = `${post.title}. ${post.description}. Tags: ${post.tags.join(", ")}`;
-        const result = await embed({
-          model: google.textEmbeddingModel("gemini-embedding-exp-03-07"),
-          value: text,
-        });
-        return result.embedding;
-      }),
-    );
+    const { embeddings } = await embedMany({
+      model: google.embedding(EMBEDDING_MODEL_ID),
+      values: posts.map(
+        (post) =>
+          `${post.title}. ${post.description}. Tags: ${post.tags.join(", ")}`,
+      ),
+      providerOptions: {
+        google: {
+          outputDimensionality: EMBEDDING_DIMENSIONS,
+          taskType: EMBEDDING_TASK_TYPE,
+        },
+      },
+    });
 
     const projected = pca2D(embeddings);
 
@@ -100,7 +109,14 @@ export async function GET() {
       headers: { "Cache-Control": "public, max-age=3600, s-maxage=3600" },
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Embedding failed";
-    return Response.json({ error: message }, { status: 500 });
+    // Log server-side only; provider text can echo request details.
+    console.error(
+      "Embeddings route failed:",
+      err instanceof Error ? err.name : "unknown error",
+    );
+    return Response.json(
+      { error: EMBEDDING_UNAVAILABLE_MESSAGE, code: "embedding_unavailable" },
+      { status: 502, headers: { "Cache-Control": "no-store" } },
+    );
   }
 }

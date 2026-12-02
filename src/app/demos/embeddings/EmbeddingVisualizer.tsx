@@ -37,12 +37,18 @@ export default function EmbeddingVisualizer() {
 
   useEffect(() => {
     fetch("/api/embeddings")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.error) throw new Error(data.error);
+      .then(async (r) => {
+        const data = await r.json().catch(() => null);
+        if (!r.ok || !data || data.error || !Array.isArray(data)) {
+          throw new Error("embeddings unavailable");
+        }
         setPoints(data);
       })
-      .catch((err) => setError(err.message))
+      .catch(() =>
+        setError(
+          "The embedding map could not be generated right now. Please try again in a few minutes.",
+        ),
+      )
       .finally(() => setLoading(false));
   }, []);
 
@@ -164,7 +170,7 @@ export default function EmbeddingVisualizer() {
             {error}
           </p>
           <p className="text-xs text-subtle">
-            Make sure GOOGLE_GENERATIVE_AI_API_KEY is set.
+            The rest of the site is unaffected.
           </p>
         </div>
       </div>
