@@ -4,6 +4,8 @@ description: "A practical guide to building multi-step retrieval agents using Go
 date: "2026-05-18"
 tags: ["RAG", "Agents", "Gemini", "Google ADK", "Tutorial"]
 slug: "agentic-rag-google-adk"
+series: "Production RAG"
+seriesOrder: 3
 ---
 
 Single-shot RAG works until it doesn't. You embed a question, retrieve the top-k chunks, stuff them into a prompt, and generate an answer. For straightforward factual lookups — "what's our refund policy?" — this is fine. But ask a question that requires synthesis across multiple documents, or one where the first retrieval misses the mark, and the architecture falls apart silently. The answer looks confident. It's just wrong.
