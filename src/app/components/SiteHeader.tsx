@@ -4,8 +4,8 @@ import SiteNav from "./SiteNav";
 import ThemeToggle from "./ThemeToggle";
 
 /**
- * Sticky translucent header. `search` is a slot for the command-palette
- * trigger, which mounts in the shell migration.
+ * Sticky translucent header. `search` is an optional slot for the command
+ * palette trigger; the root layout fills it with `CommandPalette`.
  */
 export default function SiteHeader({ search }: { search?: ReactNode }) {
   return (
