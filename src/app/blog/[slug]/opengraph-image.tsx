@@ -1,9 +1,22 @@
 import { ImageResponse } from "next/og";
-import { getPostMeta } from "@/lib/posts";
+import { OG_SIZE, OgCard, loadOgFonts, postOgKicker } from "@/lib/og";
+import { getSeriesNavigation } from "@/lib/post-relations";
+import {
+  formatPostDate,
+  getAllPostSlugs,
+  getAllPosts,
+  getPostMeta,
+} from "@/lib/posts";
 
-export const size = { width: 1200, height: 630 };
+export const size = OG_SIZE;
 export const contentType = "image/png";
-export const alt = "Manu Kothari blog post";
+// Static: a per-post alt needs generateImageMetadata, which changes image URLs.
+export const alt = "Article card from manukothari.com";
+export const dynamicParams = false;
+
+export async function generateStaticParams() {
+  return (await getAllPostSlugs()).map((slug) => ({ slug }));
+}
 
 export default async function Image({
   params,
@@ -11,46 +24,21 @@ export default async function Image({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const meta = await getPostMeta(slug);
-  const title = meta?.title ?? "Blog";
-  const date = meta
-    ? new Date(meta.date).toLocaleDateString("en-US", {
-        year: "numeric",
-        month: "long",
-        day: "numeric",
-      })
-    : "";
+  const [meta, all, fonts] = await Promise.all([
+    getPostMeta(slug),
+    getAllPosts(),
+    loadOgFonts(),
+  ]);
+  if (!meta) throw new Error(`No post for slug "${slug}"`);
 
   return new ImageResponse(
     (
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: "space-between",
-          padding: 80,
-          width: "100%",
-          height: "100%",
-          background: "#0a0a0a",
-          color: "#fafafa",
-        }}
-      >
-        <div style={{ fontSize: 28, opacity: 0.6 }}>manukothari.dev</div>
-        <div
-          style={{
-            fontSize: 64,
-            fontWeight: 700,
-            lineHeight: 1.1,
-            maxWidth: 1040,
-          }}
-        >
-          {title}
-        </div>
-        <div style={{ fontSize: 28, opacity: 0.7 }}>
-          {date ? `${date} · Manu Kothari` : "Manu Kothari"}
-        </div>
-      </div>
+      <OgCard
+        kicker={postOgKicker(meta, getSeriesNavigation(meta, all))}
+        title={meta.title}
+        meta={`${formatPostDate(meta.date)} · ${meta.readingTime} min read`}
+      />
     ),
-    size,
+    { ...OG_SIZE, fonts },
   );
 }
