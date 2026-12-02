@@ -1,4 +1,8 @@
 // @vitest-environment node
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runIfMain } from "../../scripts/lib/run-cli.mjs";
@@ -45,6 +49,28 @@ describe("runIfMain", () => {
 
     expect(main).toHaveBeenCalledWith(["--a", "b"]);
     expect(process.exitCode).toBe(2);
+  });
+
+  it("runs main when the script is launched through a symlink", () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-cli-"));
+    try {
+      const real = join(dir, "real.mjs");
+      const link = join(dir, "link.mjs");
+      const helper = pathToFileURL(resolve("scripts/lib/run-cli.mjs")).href;
+      writeFileSync(
+        real,
+        `import { runIfMain } from ${JSON.stringify(helper)};\n` +
+          `runIfMain(import.meta.url, async () => { console.log("main ran"); return 3; });\n`,
+      );
+      symlinkSync(real, link);
+
+      const result = spawnSync(process.execPath, [link], { encoding: "utf8" });
+
+      expect(result.stdout).toContain("main ran");
+      expect(result.status).toBe(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("reports a rejection on stderr and exits 1", async () => {
