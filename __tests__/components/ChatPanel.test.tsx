@@ -10,6 +10,7 @@ type ChatState = {
 
 const chat = vi.hoisted(() => ({
   state: { messages: [], status: "ready", error: undefined } as ChatState,
+  options: undefined as { transport?: unknown } | undefined,
   sendMessage: vi.fn(),
   setMessages: vi.fn(),
   clearError: vi.fn(),
@@ -17,16 +18,21 @@ const chat = vi.hoisted(() => ({
 }));
 
 vi.mock("@ai-sdk/react", () => ({
-  useChat: () => ({
-    ...chat.state,
-    sendMessage: chat.sendMessage,
-    setMessages: chat.setMessages,
-    clearError: chat.clearError,
-    stop: chat.stop,
-  }),
+  useChat: (options: { transport?: unknown }) => {
+    chat.options = options;
+    return {
+      ...chat.state,
+      sendMessage: chat.sendMessage,
+      setMessages: chat.setMessages,
+      clearError: chat.clearError,
+      stop: chat.stop,
+    };
+  },
 }));
 
+import { DefaultChatTransport, type UIMessage } from "ai";
 import ChatPanel from "@/app/components/ChatPanel";
+import { CHAT_HISTORY_MAX_MESSAGES } from "@/lib/chat-history";
 
 const userMessage = {
   id: "1",
@@ -58,6 +64,50 @@ beforeEach(() => {
   chat.stop.mockReset();
   window.matchMedia = vi.fn().mockReturnValue({ matches: false }) as never;
   Element.prototype.scrollIntoView = vi.fn();
+});
+
+describe("ChatPanel wiring", () => {
+  it("caps the message input at 2000 characters", () => {
+    render(<ChatPanel open />);
+
+    expect(screen.getByLabelText("Message").getAttribute("maxlength")).toBe("2000");
+  });
+
+  it("passes useChat a DefaultChatTransport", () => {
+    render(<ChatPanel open />);
+
+    expect(chat.options?.transport).toBeInstanceOf(DefaultChatTransport);
+  });
+
+  it("the transport trims a long history in the request body it sends", async () => {
+    render(<ChatPanel open />);
+    const transport = chat.options?.transport as DefaultChatTransport<UIMessage>;
+    const history: UIMessage[] = Array.from({ length: 25 }, (_, i) => ({
+      id: String(i),
+      role: i % 2 === 0 ? "user" : "assistant",
+      parts: [{ type: "text", text: `m${i}` }],
+    }));
+    const fetchMock = vi.fn(async () => new Response("", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      await transport.sendMessages({
+        chatId: "c",
+        messages: history,
+        trigger: "submit-message",
+        messageId: undefined,
+        abortSignal: undefined,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const init = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const sent = JSON.parse(init[1].body as string) as { messages: UIMessage[] };
+    expect(sent.messages.length).toBeLessThanOrEqual(CHAT_HISTORY_MAX_MESSAGES);
+    expect(sent.messages.at(-1)?.id).toBe("24");
+    expect(sent.messages[0].role).toBe("user");
+  });
 });
 
 describe("ChatPanel sending", () => {
