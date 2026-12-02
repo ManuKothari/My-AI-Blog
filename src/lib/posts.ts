@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { cache } from "react";
 import matter from "gray-matter";
+import GithubSlugger from "github-slugger";
 
 export type PostMeta = {
   slug: string;
@@ -87,6 +88,37 @@ export type Heading = {
   level: number;
 };
 
+/**
+ * Lists the level-2 and level-3 headings of a markdown document.
+ *
+ * IDs must stay identical to the ones `rehype-slug` writes into the rendered
+ * page, so one `GithubSlugger` runs in document order (duplicates get the same
+ * `-1`, `-2` suffixes). Fenced code is skipped.
+ */
+export function extractHeadings(markdown: string): Heading[] {
+  const slugger = new GithubSlugger();
+  const headings: Heading[] = [];
+  let fence: string | null = null;
+  for (const line of markdown.split("\n")) {
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (fence === null) fence = marker;
+      else if (fence === marker) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    const match = line.match(/^(#{2,3})\s+(.+?)\s*$/);
+    if (!match) continue;
+    const text = match[2]
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/[`*_~]/g, "")
+      .trim();
+    headings.push({ id: slugger.slug(text), text, level: match[1].length });
+  }
+  return headings;
+}
+
 export async function getPostHeadings(slug: string): Promise<Heading[]> {
   if (!SLUG_RE.test(slug)) return [];
   try {
@@ -94,17 +126,7 @@ export async function getPostHeadings(slug: string): Promise<Heading[]> {
       path.join(POSTS_DIR, `${slug}.mdx`),
       "utf8",
     );
-    const { content } = matter(raw);
-    const headings: Heading[] = [];
-    for (const match of content.matchAll(/^(#{2,3})\s+(.+)$/gm)) {
-      const text = match[2].replace(/[`*_~]/g, "").trim();
-      const id = text
-        .toLowerCase()
-        .replace(/[^\w\s-]/g, "")
-        .replace(/\s+/g, "-");
-      headings.push({ id, text, level: match[1].length });
-    }
-    return headings;
+    return extractHeadings(matter(raw).content);
   } catch {
     return [];
   }
