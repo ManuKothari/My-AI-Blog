@@ -1,197 +1,336 @@
 ---
-title: "Anatomy of an Agentic Workflow: The Loop, the Harness, and Where It Breaks"
-description: "An agent is a model, tools, state, and stop conditions inside a loop. Here is how to design each part, with a runnable Vercel AI SDK example."
-date: "2026-12-02"
+title: "Agentic Workflow Anatomy: Build the Agent Loop Step by Step"
+description: "Build an agentic workflow from a naive loop into a bounded, resumable harness. Four versions, each fixing one failure, with type-checked Vercel AI SDK code."
+date: "2026-08-04"
+updated: "2026-12-02"
 tags: ["agentic-workflows", "Agents", "Architecture", "Tutorial"]
 slug: "anatomy-of-an-agentic-workflow"
 series: "Agentic Workflows in Practice"
 seriesOrder: 1
 ---
 
-Strip away the framework logos and the keynote diagrams, and an agent is a `while` loop. A model reads a transcript, decides to answer or to call a tool, the program executes the call, appends the result to the transcript, and the cycle repeats until something says stop. Everything else (planning, memory, reflection, multi-agent collaboration) is a refinement of that loop or a fence built around it.
+An agentic workflow is a loop in which a model chooses tool calls until something tells it to stop. The loop itself takes about ten lines. What separates a demo from a system is the harness, the code around the model: a step and token budget, tool errors the model can act on, run state that survives a crash, and a definition of done that gets checked instead of taken on faith. This post builds that harness in the order the failures demand it, starting with a naive loop and repairing it each time it breaks.
 
-This is the first of six parts on building agentic workflows that survive contact with production. This installment dissects the loop itself: its four components, the difference between a workflow and an agent, how to design tools a model can use without supervision, where state should live, and why the majority of failures trace back to the surrounding code rather than the model. For a survey of the frameworks that package all this, see [the agentic AI stack comparison](/blog/agentic-ai-stack-frameworks); this series stays closer to the mechanics.
+It is the first of six parts in [Agentic Workflows in Practice](/series/agentic-workflows). Every snippet uses the Vercel AI SDK (`ai` v6) with Gemini, compiles under strict TypeScript, and was exercised against a scripted stand-in for the model. None of the failures below are presented as measured results. Each is a behavior the code permits, which is the standard a harness has to meet. For a comparison of the frameworks that package this loop, see [the agentic AI stack comparison](/blog/agentic-ai-stack-frameworks).
 
-## The four parts of an agent
+## v0: The naive loop
 
-Every agent, regardless of vendor, decomposes into the same four parts.
-
-| Part | Job | Typical failure |
-| --- | --- | --- |
-| Model | Chooses the next action from the transcript | Picks the wrong tool, or invents arguments |
-| Tools | Turn a decision into an effect on the world | Vague schemas, opaque errors, unsafe side effects |
-| State | Remembers what has happened and what remains | Lost on crash, bloated by history, inconsistent between steps |
-| Stop conditions | Decide when the loop ends | Missing, so the loop runs until the bill arrives |
-
-The model is the only probabilistic component, which makes it the one that attracts all the attention. The other three are ordinary software, and they are where engineering effort pays off most reliably.
-
-The term *harness* names everything in the loop that is not the model: the code that assembles prompts, validates tool arguments, executes tools, records state, enforces budgets, and decides when to halt. The model proposes; the harness disposes. A useful mental test is to ask which side of that line a behavior lives on. If the behavior must hold every time (never delete without confirmation, never exceed ten steps, never call an unregistered tool), it belongs in the harness. Prompts express preferences. Code enforces invariants.
-
-## Workflows versus agents
-
-The two words are used interchangeably, and the confusion costs real money. The distinction is about who controls the flow.
-
-A **workflow** is deterministic orchestration. The program defines the steps, and the model fills in individual steps with language-shaped work: classify this ticket, extract these fields, draft this reply. The control flow is ordinary code, which means it can be read, tested, and diffed.
-
-An **agent** is model-directed control flow. The program defines the available tools and the stop conditions, and the model decides which step comes next, how many steps to take, and when it is finished. The control flow exists only at runtime, as a trace.
-
-Neither is superior; they sit at different points on a spectrum of delegated autonomy.
-
-| Dimension | Workflow | Agent |
-| --- | --- | --- |
-| Control flow | Written in code | Chosen by the model at runtime |
-| Predictability | High; same path for same input class | Lower; paths vary across runs |
-| Cost and latency | Bounded by design | Bounded only by the stop conditions |
-| Handles unknown unknowns | Poorly; unplanned cases fall through | Better; can improvise a route |
-| Testing | Unit tests per step | Evaluate whole trajectories |
-
-Most production systems are hybrids: a deterministic outer workflow with an agent embedded in the one step where the path genuinely cannot be known in advance. A support pipeline might route, retrieve, and format in fixed code, while handing the "investigate this odd account state" step to a bounded agent. [Agentic RAG](/blog/agentic-rag-google-adk) follows the same pattern, wrapping a fixed retrieval substrate in a model-directed retry loop.
-
-The practical rule: use the least autonomy that solves the problem. Autonomy is a cost center that must earn its place.
-
-## The loop, concretely
-
-A single iteration, called a *step*, has five moves:
-
-1. Assemble the model input: system instructions, the transcript so far, and the tool definitions.
-2. Call the model. It returns text, one or more tool calls, or both.
-3. Validate each tool call against its schema.
-4. Execute the valid calls and capture results, including failures.
-5. Append the calls and results to the transcript, then test the stop conditions.
-
-Two properties of this cycle deserve attention. First, the transcript grows monotonically, and every step re-sends it, so token cost grows faster than step count. (Part 2 of this series, [context engineering for long-running agents](/blog/context-engineering-for-long-running-agents), is devoted to that problem.) Second, the model never sees the world, only the text the harness chooses to show it. Whatever a tool returns is the model's entire reality.
-
-## A minimal, runnable loop
-
-The Vercel AI SDK (`ai` v6) implements this loop inside `generateText`. The detail that surprises newcomers: the default stop condition for `generateText` is `stepCountIs(1)`, which means a single model call, tool calls executed, and then done. Without an explicit `stopWhen`, no loop occurs. (The `ToolLoopAgent` class in the same package defaults to `stepCountIs(20)`.)
-
-The example below gives the model two tools over an in-memory note store, caps the loop by step count and by cumulative tokens, and reports whether the run ended by finishing or by being cut off. It needs `ai`, `@ai-sdk/google`, and `zod`, plus a Google API key in the environment.
+`generateText` ships with a default `stopWhen` of `stepCountIs(1)`: one model call, any requested tools executed, then return. Nothing loops until the caller makes it, so the agent is a `while` around that call.
 
 ```ts
-import { generateText, stepCountIs, tool, type StopCondition } from "ai";
+import { generateText, type ModelMessage } from "ai";
 import { google } from "@ai-sdk/google";
+
+const model = google("gemini-2.5-flash");
+const system = "You summarize notes. Use the tools; never guess a note's contents.";
+
+async function run(task: string): Promise<string> {
+  const messages: ModelMessage[] = [{ role: "user", content: task }];
+  while (true) {
+    const res = await generateText({ model, system, messages, tools });
+    messages.push(...res.response.messages);
+    if (res.finishReason !== "tool-calls") return res.text;
+  }
+}
+```
+
+One iteration is a step. The transcript goes to the model, the model picks tools, the SDK runs them, and `res.response.messages` returns both the assistant message and the tool results, ready to append. When the model stops requesting tools, the loop returns its text.
+
+The loop drives three tools over an in-memory note store. `listNotes` returns ids, `readNote` returns text, and `saveSummary` records the result.
+
+```ts
+import { tool } from "ai";
 import { z } from "zod";
 
-const notes = new Map([["n-1", "Ship the beta on Friday."], ["n-2", "Fix login bug first."]]);
+const notes = new Map([
+  ["n-1", "Ship the beta on Friday."],
+  ["n-2", "Fix the login bug first."],
+]);
 const summaries = new Map<string, string>();
 
-const tools = {
-  readNote: tool({
-    description: "Read one note by id and return its text.",
-    inputSchema: z.object({ id: z.string().describe("Note id such as n-1") }),
-    execute: async ({ id }) =>
-      notes.get(id) ?? { error: `No note "${id}". Valid ids: ${[...notes.keys()].join(", ")}.` },
-  }),
-  saveSummary: tool({
-    description: "Store a summary for a note. Safe to call twice; the latest text wins.",
-    inputSchema: z.object({ id: z.string(), summary: z.string().max(200) }),
-    execute: async ({ id, summary }) => {
-      if (!notes.has(id)) return { error: `Cannot summarize unknown note "${id}".` };
-      summaries.set(id, summary);
-      return { saved: id };
-    },
-  }),
+const listNotes = tool({
+  description: "List the ids of all notes.",
+  inputSchema: z.object({}),
+  execute: async () => [...notes.keys()],
+});
+
+const readNote = tool({
+  description: "Read one note by id.",
+  inputSchema: z.object({ id: z.string() }),
+  execute: async ({ id }) => {
+    const text = notes.get(id);
+    if (text === undefined) throw new Error("not found");
+    return text;
+  },
+});
+
+const saveSummary = tool({
+  description: "Store a summary for a note.",
+  inputSchema: z.object({ id: z.string(), summary: z.string() }),
+  execute: async ({ id, summary }) => {
+    summaries.set(id, summary);
+    return "saved";
+  },
+});
+
+const tools = { listNotes, readNote, saveSummary };
+
+console.log(await run("Summarize every note."));
+```
+
+On a happy path with two notes, this works, which is the most dangerous property a prototype can have. Four defects are visible without running anything. Nothing bounds the loop. A failed tool call reaches the model as two words. All state lives in a variable. And the stop condition is whatever the model decides it is. Each defect gets its own version.
+
+## v1: How do you stop an agent loop from running away?
+
+The first brake is a step cap, and the case for it is arithmetic rather than caution. Every step re-sends the whole transcript, so input tokens grow with the square of the step count. Take illustrative numbers: a fixed prefix of 1,000 tokens (instructions plus tool definitions) and 500 tokens appended per step by model output and tool results. Step k sends 1,000 + 500(k - 1) input tokens, and N steps send N × 1,000 + 500 × N(N - 1)/2 in total. Ten steps cost 32,500 input tokens. Twenty cost 115,000. Doubling the steps multiplies the input by about 3.5.
+
+A step cap bounds latency and the worst case. A token budget bounds spend, and summing per-step usage counts the re-sent transcript correctly. Version 1 enforces both and prints one line per step, because a loop without a trace can only be debugged by conjecture.
+
+```ts
+const MAX_STEPS = 8;
+const TOKEN_BUDGET = 50_000;
+
+type Outcome = { status: "finished" | "cut_off"; text: string };
+
+async function run(task: string): Promise<Outcome> {
+  const messages: ModelMessage[] = [{ role: "user", content: task }];
+  let spent = 0;
+  for (let step = 1; step <= MAX_STEPS; step++) {
+    const res = await generateText({ model, system, messages, tools });
+    messages.push(...res.response.messages);
+    spent += res.usage.totalTokens ?? 0;
+    const calls = res.toolCalls.map((c) => c.toolName);
+    console.log({ step, spent, finish: res.finishReason, calls });
+    if (res.finishReason !== "tool-calls") return { status: "finished", text: res.text };
+    if (spent >= TOKEN_BUDGET) break;
+  }
+  return { status: "cut_off", text: "Budget reached while the model still wanted tools." };
+}
+```
+
+Two details matter more than the constants. Budgets are checked between steps, so a run can overshoot by one step. And the function reports how it ended. A harness that returns the same shape for "finished" and "cut off" will eventually ship half a job with a straight face.
+
+## v2: Tool errors are prompts
+
+A cap makes failure cheap, which exposes the next problem: how failures read. In v0, an unknown id throws `new Error("not found")`. The SDK catches errors thrown from `execute` and passes the message to the model as an error result, so the loop survives, but the model receives two words. It cannot tell a typo from a permission problem, and with nothing better to go on it may repeat the call until the step cap ends the conversation. A brake is doing the job that a message should have done.
+
+An error message in an agent system is a prompt, read by the one reader able to act on it immediately. Version 2 returns errors that name what failed and what a valid call looks like. These definitions replace their v0 counterparts; `listNotes` and the `tools` object stay as they were.
+
+```ts
+const unknownNote = (id: string) => ({
+  error: `No note "${id}". Valid ids: ${[...notes.keys()].join(", ")}.`,
+});
+
+const readNote = tool({
+  description: "Read one note by id. Returns the text, or an error that lists the valid ids.",
+  inputSchema: z.object({ id: z.string().describe("Note id such as n-1") }),
+  execute: async ({ id }) => notes.get(id) ?? unknownNote(id),
+});
+
+const saveSummary = tool({
+  description: "Store a summary for a note. Safe to call twice: the latest text wins.",
+  inputSchema: z.object({ id: z.string(), summary: z.string().max(200) }),
+  execute: async ({ id, summary }) => {
+    if (!notes.has(id)) return unknownNote(id);
+    summaries.set(id, summary);
+    return { saved: id };
+  },
+});
+```
+
+The same attitude applies to the rest of the tool surface, because a tool is an API whose caller is a probabilistic reader with no documentation beyond the schema.
+
+- The description is the only signal for choosing among tools. It should say what the tool returns and how it fails, and overlapping tools with vague descriptions should be merged or sharpened.
+- Constraints belong in the schema. The SDK validates arguments before `execute` runs, and a violation, such as a summary over the 200-character limit, returns to the model as the schema's own error message, so malformed calls never reach the effect.
+- Loops retry. Models repeat calls after a timeout, after a confusing result, or because the transcript made repetition seem prudent. `saveSummary` is an upsert, so a second identical call changes nothing. A tool that sends an email or appends a row on every invocation turns each retry into a duplicate; give it a caller-supplied key, or split "propose" from "commit".
+- Whatever a tool returns is appended to the transcript and re-sent on every later step, per the arithmetic above. A tool that dumps a 40,000-character page taxes every call that follows. Return the fields needed, truncate with an explicit marker, and offer a way to fetch more.
+- Read-only tools can run freely and in parallel. Write tools deserve narrower scopes, approval, and an audit record.
+
+## v3: How does an agent resume after a crash?
+
+In v1, a process that dies at step nine restarts at step zero. It re-reads every note, re-saves every summary, and pays for nine steps twice. With non-idempotent tools it repeats the side effects as well. The confusion about agent "memory" usually comes from conflating three layers of state:
+
+| Layer | Contents | Lifetime | Owner |
+| --- | --- | --- | --- |
+| Transcript | Messages, tool calls, tool results | One run | Shared: the model reads it, the harness stores it |
+| Run state | Step counter, spend, plan, intermediate artifacts | One run, possibly resumed | The harness |
+| Durable state | Databases, files, user records | Beyond any run | The outside world |
+
+The transcript is the only layer the model perceives, and the most fragile: bounded by the context window, expensive to carry, and gone when the process dies. Version 3 gives the harness ownership of the middle layer. A checkpoint holds the transcript, the counters, and (because the `Map` stands in for a database) the summaries, and it is written after every step.
+
+```ts
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+
+type Checkpoint = {
+  messages: ModelMessage[];
+  step: number;
+  spent: number;
+  summaries: [string, string][];
+  finished?: string;
 };
+
+async function load(file: string): Promise<Checkpoint | null> {
+  try {
+    return JSON.parse(await readFile(file, "utf8")) as Checkpoint;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function save(file: string, checkpoint: Checkpoint): Promise<void> {
+  await writeFile(`${file}.tmp`, JSON.stringify(checkpoint));
+  await rename(`${file}.tmp`, file); // a crash mid-write leaves the previous checkpoint intact
+}
+```
+
+`run` now takes a run id, loads any existing checkpoint, and works from it. The constants and `Outcome` type are unchanged from v1.
+
+```ts
+async function run(runId: string, task: string): Promise<Outcome> {
+  await mkdir(".runs", { recursive: true });
+  const file = `.runs/${runId}.json`;
+  const cp: Checkpoint = (await load(file)) ?? {
+    messages: [{ role: "user", content: task }],
+    step: 0,
+    spent: 0,
+    summaries: [],
+  };
+  for (const [id, text] of cp.summaries) summaries.set(id, text);
+
+  while (cp.finished === undefined && cp.step < MAX_STEPS && cp.spent < TOKEN_BUDGET) {
+    const res = await generateText({ model, system, messages: cp.messages, tools });
+    cp.messages.push(...res.response.messages);
+    cp.step += 1;
+    cp.spent += res.usage.totalTokens ?? 0;
+    cp.summaries = [...summaries];
+    if (res.finishReason !== "tool-calls") cp.finished = res.text;
+    await save(file, cp);
+  }
+  return cp.finished === undefined
+    ? { status: "cut_off", text: "Budget reached while the model still wanted tools." }
+    : { status: "finished", text: cp.finished };
+}
+```
+
+Three details carry the weight. The counters persist with the transcript, so a crash loop cannot hand the run a fresh budget each time it restarts. The write goes to a temporary file that is renamed over the checkpoint, so a process crash mid-write leaves the previous checkpoint rather than half of the next one. And the checkpoint is saved after the tools have run, so a crash between "tool executed" and "checkpoint saved" replays that step on resume. Replay is safe only because v2 made the tools idempotent. The two versions depend on each other: persistence without idempotency duplicates side effects, and idempotency without persistence has nothing to replay.
+
+The summaries snapshot is a demo artifact. In a real system that state lives in the database the tools write to, and the transcript's claim that a note was saved is only as reliable as the store behind it. A checkpoint that says "saved" after a restart that lost the data is a confident liar.
+
+## v4: Define done in code, not in the prompt
+
+Through v3, the loop ends when the model stops asking for tools. That is the model's opinion of its own work. A model can end its turn after summarizing one note out of two, and nothing in v3 notices.
+
+Version 4 moves the definition of done into the harness, as a function that inspects the world. For this task the definition is one line: every note has a summary. When the model stops while `missing()` is non-empty, the harness appends a message naming the gap and keeps going. When a budget fires first, the run returns `cut_off` with the list of what is missing, so the caller can retry, escalate, or report partial progress. The `Outcome` type changes accordingly.
+
+```ts
+type Outcome =
+  | { status: "done"; text: string }
+  | { status: "cut_off"; missing: string[] };
+
+const missing = () => [...notes.keys()].filter((id) => !summaries.has(id));
+
+async function run(runId: string, task: string): Promise<Outcome> {
+  await mkdir(".runs", { recursive: true });
+  const file = `.runs/${runId}.json`;
+  const cp: Checkpoint = (await load(file)) ?? {
+    messages: [{ role: "user", content: task }],
+    step: 0,
+    spent: 0,
+    summaries: [],
+  };
+  for (const [id, text] of cp.summaries) summaries.set(id, text);
+
+  while (cp.finished === undefined && cp.step < MAX_STEPS && cp.spent < TOKEN_BUDGET) {
+    const res = await generateText({ model, system, messages: cp.messages, tools });
+    cp.messages.push(...res.response.messages);
+    cp.step += 1;
+    cp.spent += res.usage.totalTokens ?? 0;
+    cp.summaries = [...summaries];
+
+    if (res.finishReason !== "tool-calls") {
+      const todo = missing();
+      if (todo.length === 0) {
+        cp.finished = res.text;
+      } else {
+        const content = `Not finished: no summary saved for ${todo.join(", ")}.`;
+        cp.messages.push({ role: "user", content });
+      }
+    }
+    await save(file, cp);
+  }
+  return cp.finished === undefined
+    ? { status: "cut_off", missing: missing() }
+    : { status: "done", text: cp.finished };
+}
+```
+
+The earlier brakes make the nudge safe. A model that insists it is finished while `missing()` disagrees burns steps until the cap ends the argument. The nudge is saved with the checkpoint, so a resumed run does not forget that it was told to continue.
+
+A verifier of this kind needs a checkable outcome: a passing test, a matched record, a validated schema. That requirement is the real limit on where agents apply. If the check in `missing()` cannot be written for a task, the task cannot be evaluated, and what cannot be evaluated cannot be improved. The SDK also ships `hasToolCall("submit")`, which ends the loop when the model calls a dedicated terminal tool. The verifier still runs afterward, because a call to `submit` is a claim, not a result.
+
+## The same stop conditions in the SDK's own loop
+
+Versions 1 and 4 hand-roll what `generateText` offers through `stopWhen`. Hand-rolling pays when the harness needs control between steps, as the checkpoint does. For the stop-condition half, the SDK has an idiomatic form.
+
+```ts
+import { stepCountIs, type StopCondition } from "ai";
 
 const tokenBudget = (max: number): StopCondition<typeof tools> => ({ steps }) =>
   steps.reduce((sum, s) => sum + (s.usage.totalTokens ?? 0), 0) >= max;
 
 const result = await generateText({
-  model: google("gemini-2.5-flash"),
-  system: "Summarize every note, then reply DONE. Use the tools; do not guess note contents.",
-  prompt: "Summarize all notes.",
+  model,
+  system,
   tools,
+  prompt: "Summarize every note.",
   stopWhen: [stepCountIs(8), tokenBudget(50_000)],
 });
 
-// A final step that still wants tools means a budget fired, not that the task finished.
-const truncated = result.finishReason === "tool-calls";
-console.log({ truncated, steps: result.steps.length, summaries: [...summaries] });
+// A last step that still wants tools means a budget fired; the model did not finish.
+const cutOff = result.finishReason === "tool-calls";
 ```
 
-Several choices in this snippet are deliberate and generalize.
+Stop conditions form an array, and the loop ends when any of them returns true. The truncation check is the part worth copying: when a budget stops the loop mid-task, the final step's `finishReason` is still `"tool-calls"`. The `ToolLoopAgent` class in the same package wraps this loop and defaults to `stepCountIs(20)`. Treat that default as a ceiling to lower rather than a target.
 
-**Stop conditions are an array.** The loop ends when any condition returns true. A step cap bounds latency; a token budget bounds cost, and it sums per-step usage, which correctly counts the transcript being re-sent on every step. A `hasToolCall("submit")` condition, built into the SDK, suits agents that end by calling a dedicated terminal tool.
+## What the harness turned out to be
 
-**Truncation is observable.** If a budget stops the loop while the model still wants to call tools, the last step's `finishReason` is `"tool-calls"`. A harness that treats every return as success will ship half-finished work with a straight face. Check the reason, then retry, escalate, or report partial progress.
-
-**State is outside the model.** The note store and summary store are ordinary program state. The model reads and writes them through tools, and the transcript merely records that it did.
-
-## Tool design is interface design
-
-A tool is an API whose caller is a probabilistic reader with no documentation beyond what the schema provides. The design rules follow from that fact.
-
-**Name and describe for selection.** The description is the only signal the model has when choosing among tools. State what the tool does, what it returns, and when to prefer it over a neighbor. Overlapping tools with vague descriptions produce flaky selection; merge them or sharpen the boundary.
-
-**Constrain inputs in the schema.** Enums, string length limits, numeric ranges, and `.describe()` hints on each field move validation out of the prompt and into the type system. The SDK validates arguments against the schema before `execute` runs, so malformed calls never reach the effect.
-
-**Make errors actionable.** Compare two failures for the same mistake:
-
-```text
-Error: not found
-```
-
-```text
-No note "n-9". Valid ids: n-1, n-2.
-```
-
-The first forces a guess; the second contains the repair. An error message in an agent system is a prompt, read by the one reader able to act on it immediately. Name what failed, why, and what a valid call looks like. Note that the example returns errors as ordinary results. The SDK also catches exceptions thrown from `execute` and surfaces them as `tool-error` parts that the model can see on the next step, so a thrown error does not crash the loop. Either route works; what matters is the message quality.
-
-**Design for idempotency.** Loops retry. Models repeat calls after a timeout, after a confusing result, or simply because the transcript made it seem prudent. A tool that appends a row, sends an email, or charges a card on every invocation turns a retry into a duplicate. Prefer upserts keyed by a caller-supplied identifier, return the existing result when the same key reappears, and separate "propose" from "commit" for anything irreversible. The `saveSummary` tool above is idempotent by construction: the second identical call changes nothing.
-
-**Return small, structured results.** Whatever a tool returns is appended to the transcript and re-sent on every later step. A tool that dumps a 40,000-character page into the loop taxes every subsequent call. Return the fields the model needs, truncate with an explicit marker, and offer a way to fetch more.
-
-**Separate read tools from write tools.** Read-only tools can run freely and in parallel. Write tools deserve narrower scopes, confirmation gates, and audit records. Later parts of this series treat that boundary as the foundation of safe autonomy.
-
-## Where state lives
-
-State in an agentic system comes in three layers, and conflating them causes most of the confusion about "memory."
-
-| Layer | Contents | Lifetime | Owner |
+| Version | Failure | What it added | Part of the loop |
 | --- | --- | --- | --- |
-| Transcript | Messages, tool calls, tool results | One run | The model sees all of it |
-| Run state | Plan, counters, intermediate artifacts | One run, possibly resumed | The harness |
-| Durable state | Databases, files, user records | Beyond any run | The outside world |
+| v1 | Unbounded steps | Step cap, token budget, per-step trace | Stop conditions |
+| v2 | Opaque tool errors | Actionable errors, schema limits, idempotent writes | Tools |
+| v3 | Lost state | Checkpoint after every step, atomic write | State |
+| v4 | Trusting the model's "done" | A verifier and honest outcome types | Stop conditions |
 
-The transcript is the only layer the model perceives directly, and it is the most fragile: it is bounded by the context window, it is expensive to carry, and it vanishes when the process dies. Anything that must survive a crash, a resume, or a handoff to another agent belongs in run state or durable state, written by the harness, and re-injected into the transcript only in the form the next step needs.
+The failures built out three of the four components that every agent decomposes into: tools, state, and stop conditions. The fourth, the model, was present from the first line and is the only probabilistic part. The other three are ordinary software, which is why engineering effort there pays off reliably. The term *harness* names everything in the loop that is not the model: prompt assembly, argument validation, tool execution, state, budgets, and the decision to halt. The model proposes; the harness disposes.
 
-A sound default is to treat the harness as a state machine that happens to consult a model. Persist the transcript and step counter after every step. A run that dies at step nine can then resume at step nine instead of re-executing nine steps of side effects, which is precisely where idempotent tools stop being a nicety.
+A useful test for any behavior is which side of that line it lives on. If it must hold every time (never exceed eight steps, never save a summary for an unknown note), it belongs in the harness. Prompts express preferences. Code enforces invariants. Many misbehaving agents turn out to have been handed bad information, no brakes, or no safety net by the code around them, and upgrading the model hides those defects without removing them. Read the trace first, classify each failure as model, tool, state, or stop condition, and fix the cheapest layer that explains it.
 
-## Most failures are harness failures
+## Agent or workflow: how much autonomy does the task need?
 
-When an agent misbehaves, the reflex is to blame the model and reach for a better one or a longer prompt. Auditing the trace usually tells a different story. The recurring offenders:
+The loop above is an agent: the model decides which tool comes next and how many steps to take. A workflow is the opposite arrangement. The program fixes the steps, and the model does language-shaped work inside each one: classify this ticket, extract these fields, draft this reply.
 
-- **Missing stop conditions.** The loop spins on an unsolvable task because nothing told it to quit. A model cannot reliably conclude "this is hopeless" when the transcript rewards continued effort.
-- **Opaque tool errors.** The model receives `Error: failed`, retries the identical call, receives the same error, and repeats until the step cap.
-- **Poisoned or bloated context.** A single oversized tool result pushes the instructions out of effective attention, or a stale result contradicts a fresh one.
-- **Non-idempotent writes.** A retried step duplicates a side effect, and the postmortem blames "hallucination."
-- **Unvalidated arguments.** Free-form strings reach a database or a shell because the schema allowed them.
-- **State held only in the transcript.** A restart erases the plan, and the agent begins again with confidence and no memory.
-- **No trace.** Without a recorded sequence of calls, arguments, and results, debugging is conjecture.
+| Dimension | Workflow | Agent |
+| --- | --- | --- |
+| Control flow | Written in code, so it can be read and diffed | Chosen at runtime and visible only as a trace |
+| Predictability | Same path for the same class of input | Paths vary across runs |
+| Cost and latency | Bounded by design | Bounded by the stop conditions |
+| Testing | Unit tests per step | Evaluation of whole trajectories |
 
-The pattern is consistent: the model made a locally reasonable decision on the information it was given, and the harness gave it bad information, no brakes, or no safety net. Upgrading the model hides these defects; it does not remove them. The diagnostic discipline is to read the trajectory first, classify each failure as model, tool, state, or stop-condition, and fix the cheapest layer that explains it. [Part 4 of the series](/blog/evaluating-agent-trajectories) builds that discipline into an evaluation practice.
+Most production systems are hybrids: a deterministic outer workflow with a bounded agent in the one step where the path cannot be known in advance. A support pipeline might route, retrieve, and format in fixed code, then hand "investigate this odd account state" to an agent like the one above. Agentic RAG follows the same pattern, wrapping a fixed retrieval substrate in a model-directed retry loop. The practical rule is to use the least autonomy that solves the problem. Autonomy is a cost center, and it has to earn its place.
 
-## When not to use an agent
+## When a loop is the wrong tool
 
-Autonomy is expensive in tokens, latency, variance, and review burden. Skip the agent when:
+A loop is the wrong tool in a few recognizable cases. If the steps fit on a flowchart, a workflow will be faster, cheaper, and testable. If one well-specified call with structured output does the job, as it usually does for classification, extraction, and rewriting, the loop only adds variance. Where a wrong action cannot be undone and no human or deterministic check guards the commit step, autonomy belongs elsewhere. Each step is a network round trip to a model, so an interactive budget of a second or two leaves room for one call, not a deliberation. And if `missing()` cannot be written, the agent has no verifiable outcome and cannot be evaluated, which makes it a workflow wearing a more expensive hat.
 
-- **The path is known.** If the steps can be written down as a flowchart, write them as code and use the model for the language-shaped steps only. That is a workflow, and it will be faster, cheaper, and testable.
-- **A single call suffices.** Classification, extraction, and rewriting rarely need a loop. One well-specified prompt with structured output beats five improvised steps.
-- **Errors are costly and irreversible.** Where a wrong action cannot be undone, keep a human or a deterministic check on the commit step, or avoid model-directed control there entirely.
-- **Latency is tight.** Each step is a network round trip to a model. Interactive budgets measured in a second or two leave room for one call, not a deliberation.
-- **There is no way to verify success.** An agent without a checkable outcome (a passing test, a matched record, a validated schema) cannot be evaluated, and what cannot be evaluated cannot be improved.
+## What this loop still cannot do
 
-An agent earns its place when the task has an open-ended path, a verifiable result, and a tolerable cost of being wrong. Everything else is a workflow wearing a more expensive hat.
+Version 4 is bounded, resumable, and honest about how it ended. It also leaves five problems open, and those are where the rest of the series picks up.
 
-## Key takeaways
+- The transcript still grows. The arithmetic in v1 has not gone away, since every step re-sends everything. Pruning, compaction, and moving state out of the window are the subject of [Part 2, context engineering for long-running agents](/blog/context-engineering-for-long-running-agents).
+- One agent has one context and one set of permissions. When a task needs parallelism, isolation, or separate authority, the loop splits into several, and the handoffs become the failure surface. [Part 3](/blog/orchestrating-multi-agent-workflows) covers orchestration patterns.
+- `missing()` checks one outcome. It says nothing about whether the path was sound, cheap, or safe. [Part 4, on evaluating agent trajectories](/blog/evaluating-agent-trajectories), scores the path as well as the answer.
+- The tools here write to a `Map`. Tools that touch real systems need scopes, approval gates, and defenses against instructions smuggled in through tool output, which [Part 5 on guardrails and safe autonomy](/blog/guardrails-and-safe-autonomy-for-agents) addresses.
+- A checkpoint file is a sketch of operations, not the thing itself. Tracing, staged rollouts, kill switches, and cost controls are the subject of [Part 6, on shipping agentic workflows to production](/blog/shipping-agentic-workflows-to-production).
 
-- An agent is a loop of model, tools, state, and stop conditions; the harness is everything except the model.
-- Workflows fix the control flow in code; agents delegate it to the model. Use the least autonomy that works, and embed agents inside workflows where the path is genuinely unknown.
-- In the Vercel AI SDK, `generateText` stops after one step unless `stopWhen` says otherwise. Combine a step cap with a token budget, and inspect `finishReason` to detect truncation.
-- Tool schemas, descriptions, and error messages are the model's only documentation. Write errors that contain the repair, and make write tools idempotent.
-- Keep durable state outside the transcript, persist after each step, and treat the harness as a state machine that consults a model.
-- Read the trace before blaming the model. Missing brakes, opaque errors, and bloated context explain more failures than weak reasoning does.
-
-## Next in the series
-
-The transcript is the one resource every step consumes and nothing replenishes. [Part 2: Context Engineering for Long-Running Agents](/blog/context-engineering-for-long-running-agents) covers how to budget it, compact it, and move state out of it.
+The full sequence lives on the [Agentic Workflows in Practice series page](/series/agentic-workflows), and related posts are collected in the [agentic workflows topic hub](/blog/tags/agentic-workflows).

@@ -1,151 +1,174 @@
 ---
-title: "Context Engineering for Long-Running Agents: Budgets, Compaction, and Memory"
-description: "Treat the context window as a finite budget: what to load, retrieve, compact, and offload, with a token-guarded compaction function in TypeScript."
-date: "2026-12-02"
+title: "Context Engineering for Long-Running Agents: A Token Budget"
+description: "Context engineering for long-running agents: why context is a budget, not a buffer, how it fails, and fixes from tool-output clearing to compaction."
+date: "2026-09-01"
+updated: "2026-12-02"
 tags: ["agentic-workflows", "Agents", "Architecture", "Production"]
 slug: "context-engineering-for-long-running-agents"
 series: "Agentic Workflows in Practice"
 seriesOrder: 2
 ---
 
-An agent's loop appends to a transcript and re-sends it on every step. [Part 1](/blog/anatomy-of-an-agentic-workflow) noted the consequence: cost grows faster than step count, and the model sees only what the harness chooses to show it. Those two facts define the discipline of *context engineering*: deciding, at every step, which tokens deserve a place in the prompt.
+Context engineering for long-running agents rests on one claim: context is a budget, not a buffer. A buffer holds whatever arrives until it overflows. A budget makes every item justify its place, because each token costs money, adds latency, and competes for attention on every step that follows. The practical result is a short list of moves, ordered by how much each one destroys: keep the always-loaded prompt small, move state into files, clear consumed tool output, isolate noisy subtasks, summarize last, and keep the prompt prefix stable so caching works.
 
-The context window is a budget, and it is spent on more than money. Latency scales with prompt length. Attention degrades as irrelevant material accumulates, so a window that technically fits the transcript can still bury the instruction that matters. The goal is not to fill the window, but to place the smallest set of tokens that makes the next decision correct.
+This is the second of six parts in [Agentic Workflows in Practice](/series/agentic-workflows). [Part 1](/blog/anatomy-of-an-agentic-workflow) built a loop that re-sends its whole transcript on every step. This part asks what that transcript should contain, and ends by arguing against its own premise.
 
-## Four moves: include, retrieve, compact, offload
+## Why a bigger window does not settle it
 
-Every piece of information an agent might need falls into one of four categories, and each has its own mechanism.
+Three bills arrive with every long prompt, and a larger window settles none of them.
 
-| Move | Use for | Mechanism | Cost |
-| --- | --- | --- | --- |
-| Include | Facts needed on nearly every step | System prompt, pinned messages | Paid every step |
-| Retrieve | Facts needed occasionally | Search or lookup tool, fetched on demand | Paid when used |
-| Compact | Older history that still matters in gist | Summarization, pruning | One extra model call, some loss |
-| Offload | State too large or too durable for the transcript | Files, notes, databases | Paid on read |
+Money comes first. A step's input is everything before it, so total input grows with the square of the step count. Take synthetic numbers: a fixed 3,000-token prefix (instructions and tool definitions) and 1,200 tokens appended per step. Step k sends 3,000 + 1,200(k - 1) tokens, so 30 steps send 30 × 3,000 + 1,200 × 435 = 612,000. The prefix accounts for 90,000 of that (15 percent) and accumulated history for 522,000 (85 percent). Cut the per-step append from 1,200 tokens to 400 and the total falls to 264,000, a drop of 57 percent. The window size appears nowhere in the calculation.
 
-The decision rule is frequency of use against cost of carrying. A style guide consulted on every step belongs in the prompt. A 300-page manual consulted twice belongs behind a retrieval tool; the techniques in [advanced RAG patterns](/blog/advanced-rag-patterns-production) apply directly, and [agentic RAG](/blog/agentic-rag-google-adk) shows the model driving that retrieval itself. Intermediate results the agent will need after the transcript has moved on belong in a file.
+Latency comes second. The model reads the whole prompt before producing a token, so time to first token rises with prompt length, on every step.
 
-The trap is treating "include" as free. Instructions added to the system prompt after each incident accumulate like sediment, and an agent that carries two thousand words of accumulated warnings pays for them on every step while following them with decreasing reliability. Audit the always-on context the way a production service audits its dependencies.
+Attention comes third. Research on long-context models, with "Lost in the Middle" (Liu et al., 2023) among the best known, found that models use information less reliably when it sits mid-prompt. The effect varies by model and task, so it is a number to measure, not assume. A transcript that technically fits can still bury the one instruction that matters under forty stale tool results. The budget question is therefore not whether the transcript fits, but which tokens make the next decision correct.
 
-## Compaction and its failure modes
+## How context goes wrong
 
-When the transcript approaches the budget, something must give. The options, in rough order of sophistication:
+Failures cluster into a handful of patterns. Each row below names one, shows what it looks like in a trace, and gives the repair. The sections after the table take the repairs in turn.
 
-1. **Truncate.** Drop the oldest messages. Cheap, deterministic, and lossy in the bluntest way.
-2. **Clear stale tool results.** Keep the record that a tool was called, discard the bulky output once it has been consumed. Tool results are usually the largest and fastest-decaying items in a transcript.
-3. **Summarize.** Replace old messages with a model-written summary and keep recent messages verbatim.
-4. **Structured summary.** Same, but the summary follows a fixed schema: goal, decisions made, open questions, files touched.
+| Failure mode | Symptom in the trace | Fix |
+| --- | --- | --- |
+| Bloat: consumed tool output lingers | Input tokens per step climb while progress stalls | Return small results; clear stale outputs |
+| Dilution: always-loaded instructions pile up | A rule followed at step 3 is ignored at step 40 | Audit the always-on prompt; load in layers |
+| Poisoning: a wrong or hostile statement enters the context | The agent repeats a claim no tool returned, or obeys a fetched page | Treat summaries as caches; verify at the source; see [guardrails](/blog/guardrails-and-safe-autonomy-for-agents) |
+| Clash: stale and fresh results disagree | The agent flips between answers or re-edits a finished file | Supersede stale results; pass handles |
+| Amnesia: compaction drops constraints or identifiers | A constraint is asked for twice, or an invented path is nearly right | Pin the task; structured summaries; notes first |
+| Orphaned pairs: a cut separates a call from its result | Provider errors, or a confused model | Cut only at call-and-result boundaries |
+| Catalog sprawl: every tool definition loaded every step | A large fixed prefix; wrong picks among near-twin tools | Progressive disclosure; `activeTools` |
+| Cache busting: something volatile early in the prompt | Cached-token counts drop to zero | Stable-first layout |
 
-This repository's own chat panel uses the first option, in a deliberately modest form. The `trimHistory` function in `src/lib/chat-history.ts` keeps the newest messages that fit both a message-count cap and a byte budget (measured as serialized JSON size, not tokens), always preserves the newest message, and begins the kept history on a user turn. It does not summarize anything; older turns are simply dropped. That is a defensible choice for a short question-and-answer chat, where the budget exists to protect a server request-size limit and old turns rarely matter. A long-running agent, whose early decisions constrain its later work, needs more.
+Most of these stay invisible without instrumentation. Per-step input tokens and the largest message at each step show which row applies. Judging whether a run was any good is a separate discipline, covered in [evaluating agent trajectories](/blog/evaluating-agent-trajectories).
 
-Summarization introduces failure modes that truncation lacks:
+## The techniques, least destructive first
 
-- **Lossy detail.** Summaries preserve gist and shed specifics: exact identifiers, file paths, error strings, numeric thresholds. These are frequently the details the next step needs.
-- **Compounding drift.** Summarizing a summary repeatedly is a game of telephone. Small distortions accumulate, and the agent ends up acting on a history that never happened.
-- **Dropped constraints.** User instructions given early ("never touch the billing module") look like old chatter to a summarizer unless the schema reserves a slot for constraints.
-- **Orphaned tool results.** Cutting between a tool call and its result produces a transcript that most model APIs reject or that confuses the model. Cut points must respect pairs.
-- **Summary as ground truth.** The model treats the summary as fact. If it contains an error, no later step has the evidence to contradict it.
-- **Compaction latency and cost.** The summary is itself a model call, and it fires at the worst moment, when the transcript is longest.
+The ordering principle is what each technique loses. Reordering what is loaded loses nothing, and neither does offloading state to files. Clearing tool output loses something recoverable, since the tool can run again. A subagent puts information behind a lossy boundary. Summarizing loses information for good. Reach for the later ones only when the earlier ones are spent.
 
-Mitigations follow from the failures. Pin constraints and the original goal outside the compacted region, so they are never summarized. Prefer clearing bulky tool output over summarizing conversation. Keep recent messages verbatim. Persist exact identifiers to a file before compacting, so the summary can point at them instead of paraphrasing them. And treat a summary as a lossy cache, never as the record.
+### Keep the always-on prompt small
 
-### A compaction function with a budget guard
+Every instruction and tool definition is paid for on every step. Instructions added after each incident settle like sediment, and an agent carrying two thousand words of accumulated warnings pays for them every step while probably following each one less reliably.
 
-The function below compacts a message list to fit a token budget. It keeps the most recent messages verbatim, snaps the cut point to a user turn so tool results stay attached to their calls, summarizes the older prefix through an injected `summarize` function, and finally enforces the budget even if the summary arrives larger than hoped. Token counts use a rough characters-divided-by-four heuristic; swap in the provider's tokenizer or reported usage where accuracy matters.
+Progressive disclosure is the structural fix. A short index of capabilities (names and one-line descriptions) stays loaded, full schemas and instructions load when the agent selects a capability, and reference material loads at the moment of use. Skill systems work this way, as do tool-search mechanisms. Connecting many Model Context Protocol servers is easy, and each can contribute many tool definitions, a cost that goes unnoticed until the window fills with schemas. In the AI SDK, `prepareStep` can return `activeTools` to filter per step. A changed tool list changes the prompt prefix, so switch tool sets at phase boundaries, not on every step.
+
+An always-loaded item earns its place only if omitting it would change the next decision on most steps. Material needed occasionally belongs behind retrieval, since a 300-page manual consulted twice should not ride along everywhere. The patterns in [advanced RAG for production](/blog/advanced-rag-patterns-production) apply, and [agentic RAG with Google ADK](/blog/agentic-rag-google-adk) shows the agent driving that retrieval itself.
+
+### Offload state: scratchpads, notes, and handles
+
+The strongest move against context pressure is to stop storing state in the transcript. A scratchpad is a file, note, or database row that the agent reads and writes through tools, leaving the transcript with a pointer and a short status. A long task usually needs a plan file with step statuses, a notes file for findings and exact identifiers, and work products written to disk and referenced by path.
+
+This inverts the economics. A note costs a few tokens once, while the same material in the transcript costs its full size on every later step. The note also survives compaction, a crash, and a handoff, since it lives in the durable layer from Part 1. Two disciplines make it work. The agent must re-read the scratchpad at decision points, because an unread note is write-only storage, and a harness can enforce that by appending the current plan status at the tail of the prompt, where it cannot disturb a cached prefix. And the format should be boring and structured (checklists, key-value lines, JSON), since free-form essays invite contradictory rewrites.
+
+The same idea governs content passed between steps: pass a handle, not a payload.
+
+```text
+Wasteful:  "Review this diff: <the full diff pasted inline>"
+Better:    "Review the diff at .work/diff-4412.patch and report findings by path and line."
+```
+
+A handle gives content one source of truth, shows current state after an edit where a pasted copy shows history, and lets a reviewer open the file the agent worked from. Each handle needs a tool that can dereference it, and a dangling or unauthorized reference must return an error the model can act on. Opaque identifiers beat raw filesystem paths, since they keep the model inside its scope.
+
+### How do you clear stale tool output safely?
+
+Tool results are usually the largest and fastest-decaying items in a transcript: a page fetched at step 4 mattered at step 5. Clearing it is the cheapest compaction there is. No model call is needed, little is lost, and the call stays in the record with a stub where the output was, so the agent knows it looked and can look again. That holds only for tools that are safe to re-run. A finding that matters belongs in the notes file before its output is cleared.
+
+The SDK ships `pruneMessages`, which removes tool calls older than a given number of messages together with their results, a fit when no record of the call is needed. The version below keeps the pair and swaps only the output.
+
+```ts
+import type { ModelMessage } from "ai";
+
+const STUB = "[output cleared to save context; call the tool again if it is needed]";
+
+// Replace tool outputs before index `cut` with a stub. Calls and results stay paired.
+function clearToolOutputs(messages: ModelMessage[], cut: number): ModelMessage[] {
+  return messages.map((m, i) =>
+    i < cut && m.role === "tool"
+      ? {
+          ...m,
+          content: m.content.map((part) =>
+            part.type === "tool-result"
+              ? { ...part, output: { type: "text" as const, value: STUB } }
+              : part,
+          ),
+        }
+      : m,
+  );
+}
+
+// The cut moves only when the transcript crosses the threshold, so everything before it
+// stays byte-identical from step to step and a provider's prompt cache keeps hitting it.
+export function clearStaleOutputs({ threshold, keep }: { threshold: number; keep: number }) {
+  let cut = 0;
+  return ({ messages }: { messages: ModelMessage[] }) => {
+    const approxTokens = JSON.stringify(clearToolOutputs(messages, cut)).length / 4;
+    if (approxTokens > threshold) cut = Math.max(cut, messages.length - keep);
+    return cut > 0 ? { messages: clearToolOutputs(messages, cut) } : undefined;
+  };
+}
+```
+
+Wire it in with `prepareStep: clearStaleOutputs({ threshold: 20_000, keep: 6 })`. A step's override applies to that step only, because the SDK rebuilds each step's input from the full history. The complete transcript therefore stays in the result for logging and checkpointing, while the model sees the trimmed view.
+
+The stateful cut keeps the cache alive. Clearing everything older than the last six messages on every step would rewrite the prefix every step. Here the cut advances only when the threshold is crossed, so most steps extend a prefix that is byte-identical to the last one. In a scripted run (synthetic: 30 steps, tool outputs near 2,000 tokens, threshold 10,000, keep 4), the cut moved on every third step, and the two steps in between began with the previous prompt unchanged. With the threshold at 6,000, barely above the size of the kept tail, the cut moved on every step and the benefit vanished. Set the threshold at several times what `keep` retains.
+
+### Subagents as context isolation
+
+A subagent is a fresh loop with its own transcript, spawned for a bounded subtask. It can read forty files and run a dozen searches while the parent sees none of it. The rule is to return conclusions, not transcripts: the answer, evidence references (paths, IDs, line numbers), and caveats. If the parent needs raw material, the subagent writes a file and returns the path.
+
+Subagents pay off on context-heavy tasks with small results, such as codebase exploration and log triage. They are poor value for tightly coupled steps, and every boundary is lossy, since whatever the brief omits the child never learns. Write the brief for a contractor who has not seen the conversation.
+
+### Summarize last, and treat the summary as a cache
+
+If the transcript still approaches the budget after the cheaper moves, something has to give. Truncation, which drops the oldest messages, is the bluntest option, and this site's own chat panel uses it. `trimHistory` in `src/lib/chat-history.ts` keeps the newest messages that fit a message-count cap and a byte budget (serialized size, not tokens), always keeps the newest message, and starts on a user turn. It summarizes nothing, which suits a short question-and-answer chat where the budget protects a request-size limit. A long-running agent, whose early decisions constrain later work, needs more.
+
+Summarization adds failures that truncation lacks. Summaries keep gist and shed specifics, and specifics (identifiers, paths, error strings, thresholds) are what the next step usually needs. Summarizing a summary is a game of telephone. The model treats the result as fact, so an error in it meets no contradicting evidence. And the summary is itself a model call that fires when the transcript is longest. The mitigations follow directly: pin the original task and constraints outside the compacted region, give the summary a fixed schema (goal, decisions, open questions, files touched, standing constraints), keep recent messages verbatim, and write exact identifiers to a file before compacting.
+
+The function below applies those rules to a simplified message shape: it pins the first message, snaps the cut back to an assistant turn so kept tool results retain their calls, summarizes the middle through an injected function, and enforces the budget even if the summary overshoots.
 
 ```ts
 type Msg = { role: "user" | "assistant" | "tool"; content: string };
+type Opts = { budget: number; keepRecent: number; summarize: (old: Msg[]) => Promise<string> };
 
 const tokens = (m: Msg) => Math.ceil(m.content.length / 4) + 4; // rough heuristic
 const total = (ms: Msg[]) => ms.reduce((n, m) => n + tokens(m), 0);
 
-export async function compact(
-  messages: Msg[],
-  opts: { budget: number; keepRecent: number; summarize: (old: Msg[]) => Promise<string> },
-): Promise<Msg[]> {
-  if (total(messages) <= opts.budget) return messages;
+// Drop from just after the pinned task, together with the tool results that follow.
+function shed(out: Msg[], budget: number): Msg[] {
+  while (total(out) > budget) {
+    let end = 2;
+    while (end < out.length && out[end].role === "tool") end += 1;
+    if (end >= out.length) break; // only the newest group is left: stay over budget, do not drop it
+    out.splice(1, end - 1);
+  }
+  return out;
+}
 
-  // Snap the cut forward to a user turn so no tool result loses its call.
-  let cut = Math.max(0, messages.length - opts.keepRecent);
-  while (cut < messages.length - 1 && messages[cut].role !== "user") cut += 1;
-  const old = messages.slice(0, cut);
+export async function compact(messages: Msg[], opts: Opts): Promise<Msg[]> {
+  if (total(messages) <= opts.budget || messages.length < 3) return messages;
+
+  // messages[0] is the pinned task. Move the cut back to an assistant turn so that
+  // every tool result in the kept tail still has its call.
+  let cut = Math.min(messages.length - 1, Math.max(1, messages.length - opts.keepRecent));
+  while (cut > 1 && messages[cut].role !== "assistant") cut -= 1;
+  const old = messages.slice(1, cut);
   const recent = messages.slice(cut);
+  if (old.length === 0) return shed([...messages], opts.budget);
 
   let note = "Earlier messages were dropped without a summary.";
-  if (old.length > 0) {
-    try {
-      note = `Summary of earlier work (may omit details):\n${await opts.summarize(old)}`;
-    } catch {
-      // A failed summary must not block the run; fall through with the drop notice.
-    }
+  try {
+    note = `Summary of earlier work (may omit details):\n${await opts.summarize(old)}`;
+  } catch {
+    // A failed summary must not block the run; fall through with the drop notice.
   }
-
-  const [head, ...rest] = recent;
-  const out: Msg[] =
-    head.role === "user"
-      ? [{ ...head, content: `${note}\n\n${head.content}` }, ...rest]
-      : [{ role: "user", content: note }, ...recent];
-
-  // Guard: if still over budget, shed the oldest verbatim messages after the first.
-  while (out.length > 1 && total(out) > opts.budget) out.splice(1, 1);
-  return out;
+  const pinned = { ...messages[0], content: `${messages[0].content}\n\n${note}` };
+  return shed([pinned, ...recent], opts.budget);
 }
 ```
 
-The guard at the end is the important line. A summarizer that returns more than expected, or a `keepRecent` set too generously, would otherwise defeat the budget silently. The failure path matters equally: when summarization throws, the run continues with an explicit drop notice rather than crashing, and the model is told that history is missing instead of being left to assume it is complete. One caveat remains. The final guard can still leave the result over budget when a single message exceeds it, and removing messages one at a time can separate tool results from calls; production versions should remove whole call-and-result groups.
+Two choices deserve a note. The cut snaps to an assistant turn rather than a user turn because the common alternative fails quietly: an agent transcript usually holds a single user message at the very start, so snapping to a user turn keeps almost nothing. And when summarization throws, the run continues with an explicit drop notice, so the model learns that history is missing instead of assuming it is complete. Swap the estimate for the provider's tokenizer where accuracy matters. The final guard can still end over budget when the newest call-and-result group alone exceeds it, and this version stops there rather than drop the newest work.
 
-## Scratchpads and external memory
+### What does a cache-friendly prompt look like?
 
-The strongest move against context pressure is to stop storing state in the transcript at all. A scratchpad is a file, note, or database row that the agent writes to and reads from through tools. The transcript then needs to carry only a pointer and a short status.
-
-Concretely, a long task keeps three artifacts outside the window:
-
-- **A plan file** listing steps and their status, rewritten as work progresses.
-- **A notes file** recording findings, decisions, and exact identifiers worth remembering.
-- **Artifacts** such as drafts, query results, and diffs, written to disk and referenced by path.
-
-This inverts the economics. Writing to a file costs a few tokens once; keeping the same material in the transcript costs its full size on every subsequent step. It also survives compaction untouched, survives a crash, and survives a handoff to a different agent, because it lives in the durable layer described in Part 1.
-
-Two disciplines make it work. First, the agent must *re-read* the scratchpad at decision points, since a note nobody consults is write-only storage. A harness can enforce this by injecting the current plan status at the start of each step, which costs a few lines rather than a file. Second, the format should be boring and structured (checklists, key-value lines, JSON) because the agent will edit it incrementally and a free-form essay invites contradictory rewrites.
-
-## Subagents as context isolation
-
-A subagent is a fresh agent loop with its own transcript, spawned to handle a bounded subtask. The context benefit is the point: the subagent can read forty files, run a dozen searches, and generate a transcript of fifty thousand tokens, and the parent sees none of it. Only the conclusion returns.
-
-The rule is *return conclusions, not transcripts*. A subagent's output should be a compact, structured result: the answer, the evidence references (paths, IDs, line numbers), and any caveats. If the parent needs the raw material, the subagent writes it to a file and returns the path. The temptation to pass the full trace back "just in case" reintroduces exactly the bloat that the isolation was supposed to remove.
-
-Subagents earn their cost when a subtask is context-heavy but yields a small result: codebase exploration, literature search, log triage, any "go find out" task. They are poor value for tightly coupled steps that need the parent's full history, and every subagent boundary is a lossy channel, since whatever the parent fails to put in the task description, the child will never know. Write the delegation brief as if briefing a contractor with no access to the prior conversation. Part 3 treats multi-agent coordination in depth.
-
-## Progressive disclosure
-
-Tool definitions and instructions are context too, and agents with large toolkits pay for the whole catalog on every step even when a task touches two tools. Progressive disclosure loads capability in layers:
-
-1. **Always loaded:** a short index, with names and one-line descriptions of the available capabilities.
-2. **Loaded on selection:** the full schema or instruction set, fetched when the agent decides it needs that capability.
-3. **Loaded on demand:** reference material, examples, and long procedures, read from files only at the moment of use.
-
-The pattern appears wherever agent platforms scale: skill or playbook systems that expose a description first and the full instructions on activation, and tool-search mechanisms that keep rarely used tool definitions out of the prompt until needed. The Model Context Protocol makes it easy to connect many servers, and each connected server can contribute many tool definitions, so the convenience has a context price that is easy to ignore until the window fills with schemas. Per-step tool filtering is also available in the AI SDK: `prepareStep` can return `activeTools`, restricting which tools the model sees on a given step.
-
-The test for any always-loaded item is whether its omission would change the next decision on most steps. If not, demote it a layer.
-
-## Plan by reference
-
-Agents pass content between steps, tools, and subagents, and the lazy default is to paste it. The better default is to pass a handle.
-
-```text
-Wasteful:  "Review this diff: <18,000 characters of diff>"
-Better:    "Review the diff at .work/diff-4412.patch and report findings by path and line."
-```
-
-When the plan, the document, or the dataset lives in a file or a database, the transcript carries a path or ID of a few tokens, and the receiver reads only the part it needs. The pattern has three further advantages. The referenced artifact is the single source of truth, so there are no stale copies drifting between prompts. Re-reading a file after an edit shows current state, where a pasted copy shows history. And handles are inspectable: a reviewer can open the file the agent worked from.
-
-The cost is that every reference demands a tool that can dereference it, and a dangling or unauthorized reference must produce an error message the model can act on, as described in Part 1. Handles should be opaque to the model where possible (IDs rather than raw filesystem paths) so that the model cannot wander outside the intended scope.
-
-## A cache-friendly prompt layout
-
-Many model providers offer prompt caching, in which a repeated prefix of the prompt is processed once and reused on later requests. The details differ by provider (minimum prefix length, lifetime, whether caching is automatic or opt-in), so consult the documentation of the provider in use. The principle is common to all of them: caching rewards a prefix that stays byte-identical between calls, and an agent loop is the ideal beneficiary, since each step re-sends everything before it.
-
-That principle dictates layout. Order content from most stable to least stable:
+Many providers cache repeated prompt prefixes, processing them once and reusing them on later requests. Details differ (minimum prefix length, lifetime, automatic or opt-in), so check the provider's documentation. The shared principle is that caching rewards a prefix that stays byte-identical between calls, and an agent loop is the ideal beneficiary, since every step re-sends everything before it. Layout follows, from most stable to least stable:
 
 1. System instructions and policies.
 2. Tool definitions, in a fixed order.
@@ -154,18 +177,24 @@ That principle dictates layout. Order content from most stable to least stable:
 5. The running transcript, which grows at the end.
 6. The newest user or tool message.
 
-The common mistakes are all variations on putting something volatile early: a timestamp in the system prompt, a per-request ID in the first line, tool definitions that reorder between calls, or a compaction strategy that rewrites the start of the history on every step. Each of these invalidates the cached prefix and converts a cheap step into a full-price one. This creates a tension with compaction worth acknowledging: summarizing early history rewrites the prefix. The usual resolution is to compact rarely and in large strokes, rather than trimming a little at every step, so the cache is rebuilt once per compaction instead of once per turn. Appending is cache-friendly; editing in place is not.
+Every common mistake is a volatile element placed early: a timestamp in the system prompt, a per-request ID on the first line, tool definitions that reorder between calls, or a compaction pass that rewrites the start of the history. Clearing and compaction pull the other way, since both edit history. The resolution is to intervene rarely and in large strokes, so the cache is rebuilt once per intervention instead of once per turn. Appending is cache-friendly. Editing in place is not.
 
-## Key takeaways
+## When long context makes all this unnecessary, and why it usually does not
 
-- The context window is a budget spent in tokens, latency, and attention. Aim for the smallest set of tokens that makes the next decision correct.
-- Sort information by frequency of use: include what is needed every step, retrieve what is needed sometimes, compact what has aged, offload what is large or durable.
-- Clear stale tool results before summarizing conversation. Pin goals and constraints outside the compacted region, and treat summaries as lossy caches rather than records.
-- Every compaction needs a budget guard and a failure path. A summarizer that errors or overshoots must not break the run or break the budget.
-- Scratchpad files carry plans, notes, and artifacts across compaction, crashes, and handoffs, provided the harness makes the agent re-read them.
-- Subagents isolate context. Return conclusions and references, never transcripts.
-- Disclose tools and instructions progressively, pass handles instead of content, and keep the prompt prefix stable so caching can work.
+The strongest objection deserves a straight answer. Windows hold hundreds of thousands of tokens or more, prefix caching discounts the re-sent history, and some platforms offer server-side clearing or compaction. Why keep a context policy at all?
 
-## Next in the series
+Often there is no need, and a step cap turns the question into arithmetic. Take the synthetic numbers from earlier (a 3,000-token prefix, 1,200 tokens appended per step) and the eight-step cap from Part 1. The last step sends 3,000 + 7 × 1,200 = 11,400 tokens, and the whole run sends 8 × 3,000 + 1,200 × 28 = 57,600. If a worst case of that size fits comfortably in the window and the bill is acceptable, compaction is machinery without a customer. The same logic favors pasting one document into the prompt over building retrieval when it is queried a handful of times.
 
-A single agent with a tidy context still has limits. [Part 3: Orchestrating Multi-Agent Workflows](/blog/orchestrating-multi-agent-workflows) covers when to split work across agents, which coordination patterns hold up, and how to keep the handoffs honest.
+For long-running work, the objection fails on five counts.
+
+The window is a ceiling. Cost and latency scale with what is sent, not with what could be, and fitting is not the same as being used reliably.
+
+Caching changes the price of re-sent tokens, not their number. The discount applies only to a prefix that stays byte-identical, which clearing and compaction put at risk, and cached prefixes expire after a provider-specific lifetime, so a run that waits on a human approval may rebuild at full price.
+
+A window is not durable state. Crashes, handoffs, and audits need files and records at any window size.
+
+A bigger buffer holds mistakes longer. A poisoned summary or an injected instruction persists across more steps.
+
+Provider-managed context moves the policy rather than removing it. Decisions about what to drop become configuration the harness does not control, and they still have to be measured.
+
+A larger window raises the ceiling and leaves the budget in place. The test is empirical: log input tokens per step on real runs. If the curve is flat and the answers stay correct, there is nothing to engineer. If it climbs, the failure table above says where to look. A single agent with a tidy context still has limits, and [Part 3 on orchestrating multi-agent workflows](/blog/orchestrating-multi-agent-workflows) picks up where this one stops. Related posts are collected in the [agentic workflows topic hub](/blog/tags/agentic-workflows).
