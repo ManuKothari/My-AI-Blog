@@ -12,9 +12,11 @@ const ctaSecondary =
  */
 export default function HomeHero() {
   return (
-    <section className="relative border-b border-border">
+    <section className="relative overflow-x-clip border-b border-border">
       <HeroBackdrop />
-      <div className="relative mx-auto max-w-5xl px-6 py-20 sm:py-28">
+      {/* `isolate` keeps the scrim (z -10) above the canvas and below the copy. */}
+      <div className="relative isolate mx-auto max-w-5xl px-6 py-20 sm:py-28">
+        <div aria-hidden="true" className="hero-scrim" />
         <p className="kicker">Notebook</p>
         <h1 className="mt-3 text-5xl font-semibold tracking-tight sm:text-6xl">
           Manu Kothari

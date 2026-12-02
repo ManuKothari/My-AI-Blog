@@ -127,6 +127,62 @@ body {
   background-size: 18px 18px;
 }
 
+/*
+ * Text scrim: a page-colored veil between the hero canvas and the copy. It is
+ * sized to the text block and feathered on every edge, so digits fade only
+ * behind the text. Tune --hero-scrim-opacity (0 = off, 1 = opaque) and
+ * --hero-scrim-feather (soft-edge width) on .hero-scrim.
+ */
+.hero-scrim {
+  --hero-scrim-opacity: 0.78;
+  --hero-scrim-feather: 3.5rem;
+  --hero-scrim-bleed: 4rem;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--hero-scrim-bleed));
+  width: min(
+    calc(100% + 2 * var(--hero-scrim-bleed)),
+    calc(42rem + 3rem + 2 * var(--hero-scrim-bleed))
+  );
+  z-index: -10;
+  pointer-events: none;
+  background-color: var(--background);
+  opacity: var(--hero-scrim-opacity);
+  mask-image:
+    linear-gradient(
+      to right,
+      transparent,
+      var(--foreground) var(--hero-scrim-feather),
+      var(--foreground) calc(100% - var(--hero-scrim-feather)),
+      transparent
+    ),
+    linear-gradient(
+      to bottom,
+      transparent,
+      var(--foreground) var(--hero-scrim-feather),
+      var(--foreground) calc(100% - var(--hero-scrim-feather)),
+      transparent
+    );
+  mask-composite: intersect;
+  -webkit-mask-image:
+    linear-gradient(
+      to right,
+      transparent,
+      var(--foreground) var(--hero-scrim-feather),
+      var(--foreground) calc(100% - var(--hero-scrim-feather)),
+      transparent
+    ),
+    linear-gradient(
+      to bottom,
+      transparent,
+      var(--foreground) var(--hero-scrim-feather),
+      var(--foreground) calc(100% - var(--hero-scrim-feather)),
+      transparent
+    );
+  -webkit-mask-composite: source-in;
+}
+
 /* Prose: 68ch measure, accent links, theme-aware typography colors. */
 .prose {
   --tw-prose-body: var(--foreground);
