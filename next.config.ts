@@ -21,7 +21,7 @@ const withMDX = createMDX({
       [
         "rehype-pretty-code",
         {
-          theme: { dark: "github-dark", light: "github-light" },
+          theme: { dark: "github-dark-default", light: "github-light-default" },
           keepBackground: false,
         },
       ],
