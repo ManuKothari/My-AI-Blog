@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { siteConfig } from "@/lib/site";
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
@@ -129,5 +130,53 @@ describe("CommandPalette", () => {
     expect((await screen.findByRole("status")).textContent).toBe(
       "Couldn't copy link",
     );
+  });
+
+  it("a successful clipboard write shows the Link copied status", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    render(<CommandPalette />);
+    openWithShortcut();
+    const input = screen.getByRole("combobox");
+
+    fireEvent.change(input, { target: { value: "copy link" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect((await screen.findByRole("status")).textContent).toBe("Link copied");
+    expect(writeText).toHaveBeenCalledWith(location.href);
+  });
+
+  it("Toggle theme flips the resolved theme and closes the dialog", () => {
+    render(<CommandPalette />);
+    openWithShortcut();
+    const input = screen.getByRole("combobox");
+
+    fireEvent.change(input, { target: { value: "toggle theme" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(mocks.setTheme).toHaveBeenCalledWith("dark");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("an external command opens a noopener tab and does not push a route", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    render(<CommandPalette />);
+    openWithShortcut();
+    const input = screen.getByRole("combobox");
+
+    fireEvent.change(input, { target: { value: "github" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(open).toHaveBeenCalledWith(
+      siteConfig.socials.github,
+      "_blank",
+      "noopener",
+    );
+    expect(mocks.push).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    open.mockRestore();
   });
 });

@@ -66,6 +66,17 @@ describe("SiteNav menu", () => {
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("a route change closes the open menu", () => {
+    const { rerender } = render(<SiteNav />);
+    const button = screen.getByRole("button", { name: /menu/i });
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+
+    navigation.pathname = "/about";
+    rerender(<SiteNav />);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("marks the current section with aria-current", () => {
     navigation.pathname = "/blog/some-post";
     render(<SiteNav />);

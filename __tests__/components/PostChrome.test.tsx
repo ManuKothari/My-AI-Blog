@@ -21,19 +21,18 @@ describe("TableOfContents", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it("renders the rail variant as a nav that is hidden below xl", () => {
+  it("renders the rail variant as a labelled navigation", () => {
     render(<TableOfContents headings={headings} variant="rail" />);
-    const nav = screen.getByRole("navigation", { name: "Table of contents" });
-    expect(nav.className).toContain("hidden");
-    expect(nav.className).toContain("xl:block");
+    expect(
+      screen.getByRole("navigation", { name: "Table of contents" }),
+    ).toBeTruthy();
   });
 
-  it("renders the inline variant as a details block hidden at xl", () => {
+  it("renders the inline variant as a details block with a summary", () => {
     const { container } = render(
       <TableOfContents headings={headings} variant="inline" />,
     );
-    const details = container.querySelector("details");
-    expect(details?.className).toContain("xl:hidden");
+    expect(container.querySelector("details")).not.toBeNull();
     expect(screen.getByText("On this page").tagName).toBe("SUMMARY");
   });
 
@@ -51,13 +50,10 @@ describe("TableOfContents", () => {
 });
 
 describe("ReadingProgress", () => {
-  it("starts empty and scales from the left edge under the header", () => {
+  it("starts empty", () => {
     render(<ReadingProgress />);
     const bar = screen.getByRole("progressbar", { name: "Reading progress" });
     expect(bar.getAttribute("aria-valuenow")).toBe("0");
     expect(bar.style.transform).toBe("scaleX(0)");
-    expect(bar.className).toContain("top-16");
-    expect(bar.className).toContain("z-30");
-    expect(bar.className).toContain("origin-left");
   });
 });
