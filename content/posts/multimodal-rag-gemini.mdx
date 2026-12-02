@@ -4,6 +4,8 @@ description: "A practical walkthrough of using Gemini 2.5 Pro, multimodal embedd
 date: "2026-04-28"
 tags: ["RAG", "Gemini", "Multimodal", "Vector Search", "Tutorial"]
 slug: "multimodal-rag-gemini"
+series: "Production RAG"
+seriesOrder: 1
 ---
 
 The photos on your phone are searchable today only because someone — Apple, Google, or you — paid the cost of *labeling* them. That labeling is brittle. It collapses a rich visual scene into a handful of keywords (`beach`, `dog`, `sunset`) and throws everything else away. So a query like *"the photo where my niece is reaching for the cake but hasn't grabbed it yet"* returns nothing useful, even though every detail you described is sitting right there in the pixels.
@@ -12,7 +14,7 @@ Multimodal embeddings fix this. Instead of describing an image with text, you le
 
 This post walks through a working pipeline end-to-end. We'll use Google's multimodal embedding endpoint to project images and queries into a shared vector space, and Gemini 2.5 Pro when we need a generative model in the loop (re-ranking, query rewriting, caption augmentation). We'll cover the architecture, generate embeddings, store them, query them, and then talk about what changes when you go from prototype to production.
 
-A note on which Gemini does what: there are two models in play. `gemini-embedding-2` is the multimodal embedding endpoint — it takes text, images, video, audio, or documents in and returns vectors in a single shared space. `gemini-2.5-pro` is the *generative* multimodal model — images in, text out — which is useful when you want to re-rank results, rewrite queries, or generate captions to augment your index. The two are commonly confused because they share the Gemini brand.
+A note on which Gemini does what: there are two models in play. `gemini-embedding-2-preview` is the multimodal embedding endpoint — it takes text, images, video, audio, or documents in and returns vectors in a single shared space. `gemini-2.5-pro` is the *generative* multimodal model — images in, text out — which is useful when you want to re-rank results, rewrite queries, or generate captions to augment your index. The two are commonly confused because they share the Gemini brand.
 
 ## Architecture overview
 
@@ -22,7 +24,7 @@ The system is two paths bolted to the same vector store.
 INGEST                                       QUERY
 ──────                                       ─────
 images/   ─┐                       text   ─┐
-            ├─► gemini-embedding-2 ──► vec ──┐  ├─► gemini-embedding-2 ──► vec
+            ├─► gemini-embedding-2-preview ──► vec ──┐  ├─► gemini-embedding-2-preview ──► vec
 metadata ─┘                              │                          │
                                          ▼                          ▼
                                    ┌──────────────────────────────────┐
@@ -38,7 +40,7 @@ The crucial property: ingestion and query both pass through the *same* embedding
 
 What you control is everything around the model: how images get in, how vectors get stored, how queries get rewritten, and how results get ranked. The model itself is a black box you call over the network.
 
-## Generating embeddings with gemini-embedding-2
+## Generating embeddings with gemini-embedding-2-preview
 
 Install the new Google GenAI SDK and set your API key as `GEMINI_API_KEY`. The SDK auto-discovers the env var when you instantiate the client.
 
@@ -49,7 +51,7 @@ from PIL import Image
 
 client = genai.Client()
 
-EMBED_MODEL = "gemini-embedding-2"
+EMBED_MODEL = "gemini-embedding-2-preview"
 
 def embed_image(path: str) -> list[float]:
     img = Image.open(path)
@@ -61,7 +63,7 @@ def embed_image(path: str) -> list[float]:
     return result.embeddings[0].values
 ```
 
-`gemini-embedding-2` accepts a PIL `Image` directly; you don't need to base64-encode it yourself. By default the model returns a 3072-dimensional vector. We pass `task_type: "RETRIEVAL_DOCUMENT"` so the model optimizes the embedding geometry for asymmetric retrieval (short query → rich document).
+`gemini-embedding-2-preview` accepts a PIL `Image` directly; you don't need to base64-encode it yourself. By default the model returns a 3072-dimensional vector. We pass `task_type: "RETRIEVAL_DOCUMENT"` so the model optimizes the embedding geometry for asymmetric retrieval (short query → rich document).
 
 For the text query side, the SDK uses a corresponding `task_type` to tell the model you're embedding a search query, not a document:
 
@@ -122,7 +124,7 @@ def build_index(embeddings: dict[str, list[float]], out: str) -> None:
         pickle.dump({"names": names, "matrix": matrix}, f)
 ```
 
-`gemini-embedding-2` returns vectors that are already L2-normalized — including truncated dimensions (768, 1536), which the model auto-renormalizes. That means cosine similarity collapses to a plain dot product at query time without any pre-processing on your end. If you ever switch to a model that doesn't normalize (older `text-embedding-004` truncated outputs, for instance), add `matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)` here.
+`gemini-embedding-2-preview` returns vectors that are already L2-normalized — including truncated dimensions (768, 1536), which the model auto-renormalizes. That means cosine similarity collapses to a plain dot product at query time without any pre-processing on your end. If you ever switch to a model that doesn't normalize (older `text-embedding-004` truncated outputs, for instance), add `matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)` here.
 
 Past 50K vectors, three things start to bite: the matmul slows linearly, the pickle gets ugly to update incrementally, and you start wanting to filter by metadata (date range, album, person). Two upgrade paths:
 
@@ -160,7 +162,7 @@ A few things to keep in mind when you're ready to put this in front of users:
 
 **Cache embeddings aggressively.** Image embeddings cost money and don't change. Keep the `(image_hash → vector)` mapping in a key-value store and only call Gemini for new uploads. A SHA-256 of the file bytes works fine; you don't need a perceptual hash unless you're trying to dedupe re-encodings of the same photo.
 
-**Consider dimension reduction.** `gemini-embedding-2` defaults to 3072 dimensions but is trained with Matryoshka Representation Learning, so you can request 1536 or 768 dimensions via `output_dimensionality` without retraining. Smaller vectors cut storage and search time linearly with the dimension ratio, and the model auto-renormalizes truncated outputs so cosine math stays correct. Run a Recall@10 comparison on your own data before committing — for most photo libraries 1536 holds up; 768 is more aggressive.
+**Consider dimension reduction.** `gemini-embedding-2-preview` defaults to 3072 dimensions but is trained with Matryoshka Representation Learning, so you can request 1536 or 768 dimensions via `output_dimensionality` without retraining. Smaller vectors cut storage and search time linearly with the dimension ratio, and the model auto-renormalizes truncated outputs so cosine math stays correct. Run a Recall@10 comparison on your own data before committing — for most photo libraries 1536 holds up; 768 is more aggressive.
 
 ```python
 result = client.models.embed_content(

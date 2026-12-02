@@ -2,6 +2,11 @@
 
 import { useEffect, useState } from "react";
 
+/**
+ * Thin accent bar flush under the sticky header (`top-16`). It sits on `z-30`,
+ * below the header's `z-40` layer, so the open mobile menu covers it. Progress
+ * scales from the left edge, a compositor-only change.
+ */
 export default function ReadingProgress() {
   const [progress, setProgress] = useState(0);
 
@@ -9,7 +14,7 @@ export default function ReadingProgress() {
     function onScroll() {
       const scrollTop = window.scrollY;
       const docHeight = document.documentElement.scrollHeight - window.innerHeight;
-      setProgress(docHeight > 0 ? Math.min((scrollTop / docHeight) * 100, 100) : 0);
+      setProgress(docHeight > 0 ? Math.min(scrollTop / docHeight, 1) : 0);
     }
 
     window.addEventListener("scroll", onScroll, { passive: true });
@@ -18,10 +23,10 @@ export default function ReadingProgress() {
 
   return (
     <div
-      className="fixed top-0 left-0 h-0.5 bg-blue-600 dark:bg-blue-400 z-50 transition-[width] duration-150"
-      style={{ width: `${progress}%` }}
+      className="fixed left-0 top-16 z-30 h-0.5 w-full origin-left bg-accent transition-transform duration-150"
+      style={{ transform: `scaleX(${progress})` }}
       role="progressbar"
-      aria-valuenow={Math.round(progress)}
+      aria-valuenow={Math.round(progress * 100)}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-label="Reading progress"

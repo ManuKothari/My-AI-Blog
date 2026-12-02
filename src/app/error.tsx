@@ -1,20 +1,36 @@
 "use client";
 
+import { useEffect } from "react";
+
 export default function Error({
-  reset,
+  error,
+  unstable_retry,
 }: {
   error: Error & { digest?: string };
-  reset: () => void;
+  unstable_retry: () => void;
 }) {
+  useEffect(() => {
+    console.error(error);
+  }, [error]);
+
   return (
-    <main className="max-w-5xl mx-auto px-6 py-24 text-center">
-      <h1 className="text-4xl font-bold mb-4">Something went wrong</h1>
-      <p className="text-zinc-600 dark:text-zinc-400 mb-8">
-        An unexpected error occurred.
+    <main className="mx-auto max-w-5xl px-6 py-24">
+      <p className="kicker">Error</p>
+      <h1 className="mt-3 text-4xl font-semibold tracking-tight">
+        Something went wrong
+      </h1>
+      <p className="mt-4 max-w-xl text-lg text-muted">
+        An unexpected error occurred. Trying again often clears it.
       </p>
+      {error.digest ? (
+        <p className="mt-4 font-mono text-sm text-subtle">
+          digest: {error.digest}
+        </p>
+      ) : null}
       <button
-        onClick={reset}
-        className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+        type="button"
+        onClick={() => unstable_retry()}
+        className="mt-8 rounded-md bg-accent px-5 py-2 font-medium text-accent-contrast transition-colors hover:bg-accent/90"
       >
         Try again
       </button>

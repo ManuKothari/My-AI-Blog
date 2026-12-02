@@ -37,12 +37,18 @@ export default function EmbeddingVisualizer() {
 
   useEffect(() => {
     fetch("/api/embeddings")
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.error) throw new Error(data.error);
+      .then(async (r) => {
+        const data = await r.json().catch(() => null);
+        if (!r.ok || !data || data.error || !Array.isArray(data)) {
+          throw new Error("embeddings unavailable");
+        }
         setPoints(data);
       })
-      .catch((err) => setError(err.message))
+      .catch(() =>
+        setError(
+          "The embedding map could not be generated right now. Please try again in a few minutes.",
+        ),
+      )
       .finally(() => setLoading(false));
   }, []);
 
@@ -147,9 +153,9 @@ export default function EmbeddingVisualizer() {
 
   if (loading) {
     return (
-      <div className="h-96 flex items-center justify-center text-zinc-500">
+      <div className="h-96 flex items-center justify-center text-muted">
         <div className="text-center">
-          <div className="animate-spin w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full mx-auto mb-3" />
+          <div className="animate-spin w-8 h-8 border-2 border-accent border-t-transparent rounded-full mx-auto mb-3" />
           <p className="text-sm">Generating embeddings...</p>
         </div>
       </div>
@@ -163,8 +169,8 @@ export default function EmbeddingVisualizer() {
           <p className="text-red-600 dark:text-red-400 text-sm mb-2">
             {error}
           </p>
-          <p className="text-xs text-zinc-500">
-            Make sure GOOGLE_GENERATIVE_AI_API_KEY is set.
+          <p className="text-xs text-subtle">
+            The rest of the site is unaffected.
           </p>
         </div>
       </div>
@@ -173,7 +179,7 @@ export default function EmbeddingVisualizer() {
 
   return (
     <div ref={containerRef} className="space-y-4">
-      <div className="border rounded-xl overflow-hidden bg-zinc-950">
+      <div className="border border-border rounded-xl overflow-hidden bg-zinc-950">
         <canvas
           ref={canvasRef}
           onMouseMove={handleMouseMove}
@@ -183,10 +189,10 @@ export default function EmbeddingVisualizer() {
       </div>
 
       {hoveredPoint && (
-        <div className="p-4 border rounded-lg bg-zinc-50 dark:bg-zinc-800/50">
+        <div className="p-4 border border-border rounded-lg bg-surface">
           <Link
             href={`/blog/${hoveredPoint.slug}`}
-            className="font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            className="font-medium text-accent hover:underline"
           >
             {hoveredPoint.title}
           </Link>
@@ -194,7 +200,7 @@ export default function EmbeddingVisualizer() {
             {hoveredPoint.tags.map((t) => (
               <span
                 key={t}
-                className="text-xs px-2 py-0.5 rounded-full border border-zinc-200 dark:border-zinc-700"
+                className="text-xs px-2 py-0.5 rounded-full border border-border"
               >
                 #{t}
               </span>

@@ -8,7 +8,20 @@ type TocItem = {
   level: number;
 };
 
-export default function TableOfContents({ headings }: { headings: TocItem[] }) {
+type Variant = "rail" | "inline";
+
+/**
+ * Table of contents with scroll-spy. The `rail` variant is the sticky desktop
+ * sidebar and shows only at `xl`; the `inline` variant is a collapsible block
+ * above the article and hides at `xl`, where the rail takes over.
+ */
+export default function TableOfContents({
+  headings,
+  variant = "rail",
+}: {
+  headings: TocItem[];
+  variant?: Variant;
+}) {
   const [activeId, setActiveId] = useState<string>("");
 
   useEffect(() => {
@@ -33,30 +46,49 @@ export default function TableOfContents({ headings }: { headings: TocItem[] }) {
 
   if (headings.length === 0) return null;
 
+  const list = (
+    <ul className="space-y-1.5 border-l border-border text-sm">
+      {headings.map((h) => {
+        const active = activeId === h.id;
+        return (
+          <li key={h.id}>
+            <a
+              href={`#${h.id}`}
+              aria-current={active ? "location" : undefined}
+              className={`block py-0.5 transition-colors ${
+                h.level === 3 ? "pl-6" : "pl-3"
+              } ${
+                active
+                  ? "-ml-px border-l-2 border-accent text-accent"
+                  : "text-muted hover:text-foreground"
+              }`}
+            >
+              {h.text}
+            </a>
+          </li>
+        );
+      })}
+    </ul>
+  );
+
+  if (variant === "inline") {
+    return (
+      <details className="mb-8 rounded-lg border border-border p-4 xl:hidden">
+        <summary className="cursor-pointer text-sm font-semibold">
+          On this page
+        </summary>
+        <nav aria-label="Table of contents" className="mt-3">
+          {list}
+        </nav>
+      </details>
+    );
+  }
+
   return (
     <nav aria-label="Table of contents" className="hidden xl:block">
       <div className="sticky top-24">
-        <p className="text-sm font-semibold mb-3 text-zinc-900 dark:text-zinc-100">
-          On this page
-        </p>
-        <ul className="space-y-1.5 text-sm border-l border-zinc-200 dark:border-zinc-700">
-          {headings.map((h) => (
-            <li key={h.id}>
-              <a
-                href={`#${h.id}`}
-                className={`block py-0.5 transition-colors ${
-                  h.level === 3 ? "pl-6" : "pl-3"
-                } ${
-                  activeId === h.id
-                    ? "text-blue-600 dark:text-blue-400 border-l-2 border-blue-600 dark:border-blue-400 -ml-px"
-                    : "text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
-                }`}
-              >
-                {h.text}
-              </a>
-            </li>
-          ))}
-        </ul>
+        <p className="mb-3 text-sm font-semibold">On this page</p>
+        {list}
       </div>
     </nav>
   );

@@ -4,6 +4,8 @@ description: "How to build an automated evaluation framework for RAG systems usi
 date: "2026-05-20"
 tags: ["RAG", "Evaluation", "Gemini", "LLM-as-Judge", "Production"]
 slug: "evaluating-rag-gemini-judge"
+series: "Production RAG"
+seriesOrder: 4
 ---
 
 The hardest part of building a RAG system isn't getting it to work. It's knowing *when it stops working*. RAG fails silently — the system retrieves irrelevant context, hallucinates an answer that sounds plausible, and you don't find out until a user complains. Or worse, you push a "improvement" (new embedding model, different chunk size, updated prompts) and have no way to tell whether it actually helped.

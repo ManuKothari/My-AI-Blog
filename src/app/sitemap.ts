@@ -1,54 +1,63 @@
 import type { MetadataRoute } from "next";
-import { getAllPosts } from "@/lib/posts";
+import { getAllPosts, type PostMeta } from "@/lib/posts";
+import { profile } from "@/lib/profile";
+import { absoluteUrl, siteConfig } from "@/lib/site";
+import { getTagSummaries, isIndexableTag, normalizeTag, tagHref } from "@/lib/topics";
 
-const SITE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+type Entry = MetadataRoute.Sitemap[number];
 
+/** Newest modification date (`updated`, else `date`) across the given posts. */
+function newest(posts: PostMeta[]): string {
+  const dates = posts.map((p) => p.updated ?? p.date).sort();
+  return dates.at(-1) ?? siteConfig.contentUpdated;
+}
+
+/**
+ * Every timestamp derives from content, never the build clock, so the output
+ * is identical across builds until content changes.
+ */
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const posts = await getAllPosts();
-  const postUrls: MetadataRoute.Sitemap = posts.map((p) => ({
-    url: `${SITE_URL}/blog/${p.slug}`,
-    lastModified: new Date(p.date),
-    changeFrequency: "monthly",
-    priority: 0.8,
-  }));
+  const latest = newest(posts);
+
+  const page = (
+    path: string,
+    lastModified: string,
+    changeFrequency: Entry["changeFrequency"],
+    priority: number,
+  ): Entry => ({
+    url: absoluteUrl(path),
+    lastModified: new Date(lastModified),
+    changeFrequency,
+    priority,
+  });
+
+  const postEntries = posts.map((p) =>
+    page(`/blog/${p.slug}`, p.updated ?? p.date, "monthly", 0.8),
+  );
+
+  const tagEntries = getTagSummaries(posts)
+    .filter(({ tag, count }) => isIndexableTag(tag, count))
+    .map(({ tag }) =>
+      page(
+        tagHref(tag),
+        newest(posts.filter((p) => p.tags.map(normalizeTag).includes(tag))),
+        "weekly",
+        0.6,
+      ),
+    );
+
   return [
-    {
-      url: SITE_URL,
-      lastModified: new Date(),
-      changeFrequency: "monthly",
-      priority: 1,
-    },
-    {
-      url: `${SITE_URL}/blog`,
-      lastModified: new Date(),
-      changeFrequency: "weekly",
-      priority: 0.9,
-    },
-    {
-      url: `${SITE_URL}/about`,
-      lastModified: new Date(),
-      changeFrequency: "monthly",
-      priority: 0.7,
-    },
-    {
-      url: `${SITE_URL}/demos/multimodal`,
-      lastModified: new Date(),
-      changeFrequency: "monthly",
-      priority: 0.7,
-    },
-    {
-      url: `${SITE_URL}/demos/embeddings`,
-      lastModified: new Date(),
-      changeFrequency: "monthly",
-      priority: 0.7,
-    },
-    {
-      url: `${SITE_URL}/demos`,
-      lastModified: new Date(),
-      changeFrequency: "monthly",
-      priority: 0.8,
-    },
-    ...postUrls,
+    page("/", latest, "monthly", 1),
+    page("/blog", latest, "weekly", 0.9),
+    page("/blog/tags", latest, "weekly", 0.6),
+    page("/about", siteConfig.contentUpdated, "monthly", 0.7),
+    page("/now", profile.now.updated, "monthly", 0.6),
+    page("/projects", siteConfig.contentUpdated, "monthly", 0.7),
+    page("/demos", siteConfig.contentUpdated, "monthly", 0.8),
+    page("/demos/multimodal", siteConfig.contentUpdated, "monthly", 0.7),
+    page("/demos/embeddings", siteConfig.contentUpdated, "monthly", 0.7),
+    ...postEntries,
+    ...tagEntries,
   ];
 }

@@ -1,6 +1,14 @@
 "use client";
 
 import { useState, useRef, type ChangeEvent } from "react";
+import {
+  ANALYZE_MAX_IMAGE_BYTES,
+  ANALYZE_MAX_PROMPT_CHARS,
+} from "@/lib/request-body";
+
+const MAX_IMAGE_MB = Math.round(ANALYZE_MAX_IMAGE_BYTES / (1024 * 1024));
+const TOO_LARGE_TEXT = `Image must be under ${MAX_IMAGE_MB} MB.`;
+const REQUEST_TOO_LARGE_TEXT = `The request was too large. Shorten the prompt or use an image under ${MAX_IMAGE_MB} MB.`;
 
 export default function MultimodalDemo() {
   const [imageData, setImageData] = useState<string | null>(null);
@@ -17,8 +25,8 @@ export default function MultimodalDemo() {
       setError("Please select an image file.");
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      setError("Image must be under 10 MB.");
+    if (file.size > ANALYZE_MAX_IMAGE_BYTES) {
+      setError(TOO_LARGE_TEXT);
       return;
     }
     setError(null);
@@ -41,6 +49,7 @@ export default function MultimodalDemo() {
         body: JSON.stringify({ image: imageData, prompt: prompt || undefined }),
       });
 
+      if (res.status === 413) throw new Error(REQUEST_TOO_LARGE_TEXT);
       if (!res.ok) {
         throw new Error(`Analysis failed: ${res.statusText}`);
       }
@@ -73,7 +82,7 @@ export default function MultimodalDemo() {
 
   return (
     <div className="space-y-8">
-      <div className="border-2 border-dashed border-zinc-300 dark:border-zinc-600 rounded-xl p-8 text-center">
+      <div className="border-2 border-dashed border-border rounded-xl p-8 text-center">
         {imageData ? (
           <div className="space-y-4">
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -85,7 +94,7 @@ export default function MultimodalDemo() {
             <div className="flex gap-3 justify-center">
               <button
                 onClick={handleClear}
-                className="px-4 py-2 text-sm border border-zinc-300 dark:border-zinc-600 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                className="px-4 py-2 text-sm border border-border rounded-lg hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent transition-colors"
               >
                 Clear
               </button>
@@ -97,7 +106,7 @@ export default function MultimodalDemo() {
               xmlns="http://www.w3.org/2000/svg"
               viewBox="0 0 24 24"
               fill="currentColor"
-              className="w-12 h-12 mx-auto text-zinc-400 mb-4"
+              className="w-12 h-12 mx-auto text-subtle mb-4"
             >
               <path
                 fillRule="evenodd"
@@ -105,7 +114,7 @@ export default function MultimodalDemo() {
                 clipRule="evenodd"
               />
             </svg>
-            <p className="text-zinc-500 mb-4">
+            <p className="text-muted mb-4">
               Drop an image here or click to upload
             </p>
             <input
@@ -113,7 +122,7 @@ export default function MultimodalDemo() {
               type="file"
               accept="image/*"
               onChange={handleFileSelect}
-              className="block mx-auto text-sm text-zinc-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-blue-50 file:text-blue-600 dark:file:bg-blue-900/30 dark:file:text-blue-400 hover:file:bg-blue-100 dark:hover:file:bg-blue-900/50 cursor-pointer"
+              className="block mx-auto text-sm text-muted file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-surface file:text-accent hover:file:bg-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer"
             />
           </div>
         )}
@@ -131,16 +140,17 @@ export default function MultimodalDemo() {
             <input
               id="prompt"
               type="text"
+              maxLength={ANALYZE_MAX_PROMPT_CHARS}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder="e.g., What objects are in this image? Describe the mood."
-              className="w-full px-4 py-2.5 text-sm rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full px-4 py-2.5 text-sm rounded-lg border border-border bg-background focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
           </div>
           <button
             onClick={handleAnalyze}
             disabled={isLoading}
-            className="w-full px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium"
+            className="w-full px-6 py-3 bg-accent text-accent-contrast rounded-lg hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed transition-colors font-medium"
           >
             {isLoading ? "Analyzing..." : "Analyze with Gemini"}
           </button>
@@ -154,7 +164,7 @@ export default function MultimodalDemo() {
       )}
 
       {analysis && (
-        <div className="border rounded-xl p-6">
+        <div className="border border-border rounded-xl p-6">
           <h2 className="text-lg font-semibold mb-3">Analysis</h2>
           <div className="prose prose-zinc dark:prose-invert max-w-none text-sm whitespace-pre-wrap">
             {analysis}
@@ -162,8 +172,8 @@ export default function MultimodalDemo() {
         </div>
       )}
 
-      <div className="border-t pt-6 text-sm text-zinc-500">
-        <h3 className="font-semibold text-zinc-700 dark:text-zinc-300 mb-2">
+      <div className="border-t border-border pt-6 text-sm text-muted">
+        <h3 className="font-semibold text-foreground mb-2">
           How it works
         </h3>
         <ul className="space-y-1.5 list-disc list-inside">
