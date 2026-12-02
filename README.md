@@ -27,7 +27,7 @@ Tests live in `__tests__/`, mirroring the source path, and run on Vitest with Re
 
 Posts are MDX files in `content/posts/`. Frontmatter is validated at build time, so a malformed post fails the build instead of shipping.
 
-- Required fields: `title`, `description`, `date` (`YYYY-MM-DD`), `tags`.
+- Required fields: `title`, `description`, `date` (`YYYY-MM-DD`), `tags` (an array of non-empty strings).
 - Optional fields: `updated` (`YYYY-MM-DD`), `series` (a shared series name), `seriesOrder` (a positive integer).
 - The filename is the URL slug and must never change.
 - `##` and `###` headings feed the table of contents.

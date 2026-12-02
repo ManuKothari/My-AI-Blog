@@ -91,13 +91,6 @@ describe("parsePost", () => {
     expect(post.slug).toBe("real-slug");
   });
 
-  it("defaults missing tags to an empty list", () => {
-    const post = parsePost(
-      "a-post",
-      fm(['title: "T"', 'description: "D"', 'date: "2026-05-20"']),
-    );
-    expect(post.tags).toEqual([]);
-  });
 
   it("reads optional updated, series, and seriesOrder", () => {
     const post = parsePost(
@@ -117,7 +110,7 @@ describe("parsePost", () => {
   it("normalizes an unquoted YAML date to its UTC calendar date", () => {
     const post = parsePost(
       "a-post",
-      fm(['title: "T"', 'description: "D"', "date: 2026-05-20"]),
+      fm([...VALID.slice(0, 2), "date: 2026-05-20", VALID[3]]),
     );
     expect(post.date).toBe("2026-05-20");
   });
@@ -145,6 +138,14 @@ describe("parsePost", () => {
     ["seriesOrder -1", [...VALID, "seriesOrder: -1"], "seriesOrder"],
     ["seriesOrder 1.5", [...VALID, "seriesOrder: 1.5"], "seriesOrder"],
     ['seriesOrder "2"', [...VALID, 'seriesOrder: "2"'], "seriesOrder"],
+    [
+      "missing tags",
+      ['title: "T"', 'description: "D"', 'date: "2026-05-20"'],
+      "tags",
+    ],
+    ["tags as a string", [...VALID.slice(0, 3), 'tags: "RAG"'], "tags"],
+    ["tags with a number", [...VALID.slice(0, 3), 'tags: ["RAG", 3]'], "tags"],
+    ["tags with an empty entry", [...VALID.slice(0, 3), 'tags: ["RAG", ""]'], "tags"],
   ])("rejects invalid frontmatter: %s", (_label, lines, field) => {
     expect(() => parsePost("bad-post", fm(lines))).toThrowError(
       new RegExp(`bad-post.*${field}|${field}.*bad-post`),
@@ -154,6 +155,24 @@ describe("parsePost", () => {
   it("word count excludes fenced code blocks", () => {
     const body = "one two three\n\n```ts\nconst a = 1; more words here\n```\n";
     expect(parsePost("a-post", fm(VALID, body)).wordCount).toBe(3);
+  });
+
+  it("counts prose between a code-string `---` and a later table separator", () => {
+    const body = [
+      "intro words",
+      "",
+      "```py",
+      'sep = "---"',
+      "```",
+      "",
+      "kept prose one two three four five",
+      "",
+      "| a | b |",
+      "|---|---|",
+      "| c | d |",
+    ].join("\n");
+    // intro words (2) + kept prose... (7) + table cells a b c d (4)
+    expect(parsePost("a-post", fm(VALID, body)).wordCount).toBe(13);
   });
 });
 

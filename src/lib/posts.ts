@@ -28,9 +28,9 @@ export async function getAllPostSlugs(): Promise<string[]> {
     .map((f) => f.replace(/\.mdx$/, ""));
 }
 
+/** Counts prose words in a body that has already had its frontmatter removed. */
 function countWords(content: string): number {
   const stripped = content
-    .replace(/---[\s\S]*?---/, "")
     .replace(/```[\s\S]*?```/g, "")
     .replace(/`[^`]*`/g, "")
     .replace(/!\[.*?\]\(.*?\)/g, "")
@@ -52,6 +52,16 @@ function invalid(slug: string, field: string, expected: string): Error {
 function requireText(slug: string, field: string, value: unknown): string {
   if (typeof value !== "string" || value.trim() === "") {
     throw invalid(slug, field, "must be a non-empty string");
+  }
+  return value;
+}
+
+function requireTags(slug: string, value: unknown): string[] {
+  if (
+    !Array.isArray(value) ||
+    !value.every((t) => typeof t === "string" && t.trim() !== "")
+  ) {
+    throw invalid(slug, "tags", "must be an array of non-empty strings");
   }
   return value;
 }
@@ -89,7 +99,7 @@ export function parsePost(slug: string, raw: string): PostMeta {
     title: requireText(slug, "title", data.title),
     description: requireText(slug, "description", data.description),
     date: requireIsoDate(slug, "date", data.date),
-    tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
+    tags: requireTags(slug, data.tags),
     wordCount,
     readingTime: estimateReadingTime(wordCount),
   };
