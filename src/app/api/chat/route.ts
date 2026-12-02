@@ -1,4 +1,8 @@
-import { streamText, convertToModelMessages } from "ai";
+import {
+  streamText,
+  convertToModelMessages,
+  safeValidateUIMessages,
+} from "ai";
 import { google } from "@ai-sdk/google";
 import { getAllPosts } from "@/lib/posts";
 import { CHAT_MAX_BODY_BYTES, readJsonBody } from "@/lib/request-body";
@@ -27,9 +31,17 @@ export async function POST(req: Request) {
   const body = await readJsonBody(req, CHAT_MAX_BODY_BYTES);
   if (!body.ok) return body.response;
   const { messages } = (body.data ?? {}) as { messages?: unknown };
-  if (!Array.isArray(messages)) {
+  if (!Array.isArray(messages) || messages.length === 0) {
     return new Response("Missing messages", { status: 400 });
   }
+  const validated = await safeValidateUIMessages({ messages });
+  if (
+    !validated.success ||
+    validated.data.some(({ role }) => role !== "user" && role !== "assistant")
+  ) {
+    return new Response("Invalid messages", { status: 400 });
+  }
+  const uiMessages = validated.data;
 
   const blogContent = await loadBlogContent();
 
@@ -50,9 +62,7 @@ Guidelines:
 - Be friendly but professional
 - Use code examples when relevant
 - Keep responses focused and under 300 words unless the question requires more detail`,
-    messages: await convertToModelMessages(
-      messages as Parameters<typeof convertToModelMessages>[0],
-    ),
+    messages: await convertToModelMessages(uiMessages),
   });
 
   return result.toUIMessageStreamResponse();
