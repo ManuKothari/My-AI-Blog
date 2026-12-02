@@ -12,7 +12,8 @@ const withMDX = createMDX({
       ["remark-frontmatter", ["yaml"]],
       ["remark-mdx-frontmatter", {}],
       ["remark-gfm", {}],
-      ["remark-math", {}],
+      // Single-dollar inline math is off: prices like "$0.003" are common here.
+      ["remark-math", { singleDollarTextMath: false }],
     ],
     rehypePlugins: [
       ["rehype-slug", {}],

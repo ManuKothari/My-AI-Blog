@@ -4,6 +4,8 @@ description: "A practitioner's guide to advanced retrieval-augmented generation 
 date: "2026-05-08"
 tags: ["RAG", "Retrieval", "Production", "Architecture", "Tutorial"]
 slug: "advanced-rag-patterns-production"
+series: "Production RAG"
+seriesOrder: 2
 ---
 
 Most RAG tutorials stop at the same place: chunk your documents, embed them, retrieve the top-k, stuff them into a prompt, generate. This is what the literature calls *naive RAG*, and it works surprisingly well for simple factual lookups. But production systems face queries that naive RAG handles poorly — ambiguous questions, multi-hop reasoning, queries where the right answer spans multiple documents, or situations where the retriever confidently returns irrelevant context.
@@ -36,7 +38,7 @@ $$
 \text{RRF}(d) = \sum_{r \in R} \frac{1}{k + \text{rank}_r(d)}
 $$
 
-where $R$ is the set of rankers and $k$ is a constant (typically 60) that prevents top-ranked documents from dominating.
+where $$R$$ is the set of rankers and $$k$$ is a constant (typically 60) that prevents top-ranked documents from dominating.
 
 ```python
 def reciprocal_rank_fusion(
