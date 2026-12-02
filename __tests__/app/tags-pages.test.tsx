@@ -1,5 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { getAllPosts } from "@/lib/posts";
 import TagsPage, { metadata as tagsMetadata } from "@/app/blog/tags/page";
 import TagPage, { generateMetadata, generateStaticParams } from "@/app/blog/tags/[tag]/page";
 
@@ -34,7 +35,10 @@ describe("tag page", () => {
 
   it("still emits every legacy lowercase tag", async () => {
     const tags = (await generateStaticParams()).map((p) => p.tag);
-    expect(tags.length).toBe(22);
+    const expected = new Set(
+      (await getAllPosts()).flatMap((p) => p.tags.map((t) => t.trim().toLowerCase())),
+    );
+    expect(tags.length).toBe(expected.size);
     expect(tags).toContain("google adk");
     expect(tags.every((t) => t === t.toLowerCase())).toBe(true);
   });

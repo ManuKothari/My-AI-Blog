@@ -37,6 +37,16 @@ function PostRow({
         <time dateTime={post.date}>{formatPostDate(post.date)}</time>
         {" · "}
         {post.readingTime} min read
+        {post.series ? (
+          <>
+            {" · "}
+            <span className="text-accent">
+              {post.seriesOrder
+                ? `${post.series} · Part ${post.seriesOrder}`
+                : post.series}
+            </span>
+          </>
+        ) : null}
       </p>
       <Heading className="mt-2 text-xl font-semibold tracking-tight">
         <Link

@@ -1,6 +1,5 @@
 import "katex/dist/katex.min.css";
 import { notFound } from "next/navigation";
-import Link from "next/link";
 import type { Metadata } from "next";
 import {
   formatPostDate,
@@ -12,8 +11,10 @@ import {
 } from "@/lib/posts";
 import { getRelatedPosts, getSeriesNavigation } from "@/lib/post-relations";
 import { blogPostingSchema, breadcrumbSchema } from "@/lib/json-ld";
-import { buildArticleMetadata, truncateMeta } from "@/lib/seo";
+import { buildArticleMetadata } from "@/lib/seo";
+import { postTrail } from "@/lib/series";
 import AuthorCard from "@/app/components/AuthorCard";
+import Breadcrumb from "@/app/components/Breadcrumb";
 import JsonLd from "@/app/components/JsonLd";
 import PostList from "@/app/components/PostList";
 import ReadingProgress from "@/app/components/ReadingProgress";
@@ -36,30 +37,6 @@ export async function generateMetadata({
   const { slug } = await params;
   const meta = await getPostMeta(slug);
   return meta ? buildArticleMetadata(meta) : {};
-}
-
-function PostBreadcrumb({ title }: { title: string }) {
-  return (
-    <nav aria-label="Breadcrumb">
-      <ol className="flex flex-wrap items-center gap-x-2 font-mono text-xs text-subtle">
-        <li>
-          <Link href="/" className="transition-colors hover:text-accent">
-            Home
-          </Link>
-        </li>
-        <li aria-hidden="true">/</li>
-        <li>
-          <Link href="/blog" className="transition-colors hover:text-accent">
-            Writing
-          </Link>
-        </li>
-        <li aria-hidden="true">/</li>
-        <li aria-current="page" className="text-muted">
-          {truncateMeta(title, 40)}
-        </li>
-      </ol>
-    </nav>
-  );
 }
 
 function PostHeader({ meta }: { meta: PostMeta }) {
@@ -101,6 +78,7 @@ export default async function PostPage({
   const allPosts = await getAllPosts();
   const seriesNav = getSeriesNavigation(meta, allPosts);
   const related = getRelatedPosts(meta, allPosts);
+  const trail = postTrail(meta);
 
   const { default: Post } = await import(`@/../content/posts/${slug}.mdx`);
 
@@ -109,7 +87,7 @@ export default async function PostPage({
       <ReadingProgress />
       <main className="mx-auto max-w-5xl px-6 py-12 xl:grid xl:grid-cols-[minmax(0,1fr)_14rem] xl:gap-16">
         <div className="min-w-0">
-          <PostBreadcrumb title={meta.title} />
+          <Breadcrumb items={trail} />
           <PostHeader meta={meta} />
           {seriesNav ? <SeriesNav navigation={seriesNav} variant="banner" /> : null}
           <TableOfContents headings={headings} variant="inline" />
@@ -124,7 +102,7 @@ export default async function PostPage({
                 id="related-heading"
                 className="mb-4 text-2xl font-semibold tracking-tight"
               >
-                Related articles
+                Related reading
               </h2>
               <PostList posts={related} variant="compact" showTags={false} headingLevel={3} />
             </section>
@@ -134,14 +112,7 @@ export default async function PostPage({
           <TableOfContents headings={headings} variant="rail" />
         </aside>
         <JsonLd
-          data={[
-            blogPostingSchema(meta),
-            breadcrumbSchema([
-              { name: "Home", path: "/" },
-              { name: "Writing", path: "/blog" },
-              { name: meta.title, path: `/blog/${slug}` },
-            ]),
-          ]}
+          data={[blogPostingSchema(meta), breadcrumbSchema(trail)]}
         />
       </main>
     </>

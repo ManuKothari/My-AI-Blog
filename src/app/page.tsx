@@ -1,8 +1,8 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { getAllPosts } from "@/lib/posts";
-import { getAllSeries } from "@/lib/post-relations";
-import { getTagSummaries, getTopicHub, isIndexableTag, tagHref } from "@/lib/topics";
+import { getAllSeries, seriesHref } from "@/lib/series";
+import { getTagSummaries, isIndexableTag, tagHref } from "@/lib/topics";
 import { profile } from "@/lib/profile";
 import { personSchema, webSiteSchema } from "@/lib/json-ld";
 import FollowCta from "./components/FollowCta";
@@ -12,8 +12,8 @@ import PostList from "./components/PostList";
 
 const LATEST_COUNT = 5;
 const PROJECT_COUNT = 3;
-/** Topic hub promoted as the home page's "Start here" entry point. */
-const FEATURED_TAG = "agentic-workflows";
+/** Series promoted as the home page's "Start here" entry point. */
+const FEATURED_SERIES = "agentic-workflows";
 
 const moreLink =
   "text-sm font-medium text-accent underline-offset-4 hover:underline";
@@ -55,10 +55,8 @@ export default async function Home() {
     ...summaries.filter((t) => !t.hub),
   ];
   const projects = profile.projects.slice(0, PROJECT_COUNT);
-  const hub = getTopicHub(FEATURED_TAG);
-  const first = posts.find((p) => p.slug === hub?.startHere[0]);
-  const featured =
-    hub && first ? { hub, first, name: first.series ?? hub.title } : null;
+  const featured = series.find((s) => s.slug === FEATURED_SERIES);
+  const companion = series.find((s) => s.slug !== FEATURED_SERIES);
 
   return (
     <>
@@ -83,32 +81,63 @@ export default async function Home() {
               </p>
               <h3 className="font-semibold tracking-tight">
                 <Link
-                  href={`/blog/${featured.first.slug}`}
+                  href={seriesHref(featured.slug)}
                   className="transition-colors hover:text-accent"
                 >
                   {featured.name}
                 </Link>
               </h3>
-              <p className="mt-2 text-sm text-muted">{featured.hub.intro}</p>
-              <Link
-                href={tagHref(featured.hub.tag)}
-                className={`${moreLink} mt-3 inline-block`}
-              >
-                Explore the topic &rarr;
-              </Link>
+              <p className="mt-2 text-sm text-muted">{featured.description}</p>
+              <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
+                <Link
+                  href={`/blog/${featured.posts[0].slug}`}
+                  className={moreLink}
+                >
+                  Start with part 1 &rarr;
+                </Link>
+                <Link href={tagHref(featured.topicTag)} className={moreLink}>
+                  Explore the topic &rarr;
+                </Link>
+              </div>
+              {companion ? (
+                <p className="mt-3 text-sm text-subtle">
+                  Also:{" "}
+                  <Link
+                    href={seriesHref(companion.slug)}
+                    className="underline-offset-4 transition-colors hover:text-accent hover:underline"
+                  >
+                    {companion.name} series
+                  </Link>
+                </p>
+              ) : null}
             </section>
           ) : null}
           <PostList posts={posts.slice(0, LATEST_COUNT)} variant="compact" showTags={false} headingLevel={3} />
         </Section>
 
         {series.length > 0 ? (
-          <Section number="02" title="Series">
+          <Section
+            number="02"
+            title="Series"
+            action={
+              <Link href="/series" className={moreLink}>
+                All series &rarr;
+              </Link>
+            }
+          >
             <div className="space-y-8">
               {series.map((s) => (
                 <div key={s.name}>
-                  <h3 className="font-medium">{s.name}</h3>
+                  <h3 className="font-medium">
+                    <Link
+                      href={seriesHref(s.slug)}
+                      className="transition-colors hover:text-accent"
+                    >
+                      {s.name}
+                    </Link>
+                  </h3>
                   <ol className="mt-3 list-inside list-decimal space-y-1.5 text-muted marker:font-mono marker:text-subtle">
-                    {s.parts.map((part) => (
+                    {s.posts.map((part) => (
                       <li key={part.slug}>
                         <Link
                           href={`/blog/${part.slug}`}

@@ -1,4 +1,6 @@
+import { SERIES_DEFINITIONS, seriesHref } from "@/lib/series";
 import { siteConfig } from "@/lib/site";
+import { TOPIC_HUBS, tagHref } from "@/lib/topics";
 
 export type CommandGroup = "Navigation" | "Articles" | "Actions";
 
@@ -43,7 +45,7 @@ export function buildCommands({
 }: {
   posts: SearchIndexEntry[];
 }): Command[] {
-  const navigation: Command[] = [
+  const pages: Command[] = [
     { href: "/", label: "Home" },
     ...siteConfig.nav,
     ...siteConfig.secondaryNav,
@@ -53,6 +55,26 @@ export function buildCommands({
     title: label,
     href,
   }));
+
+  const series: Command[] = SERIES_DEFINITIONS.map((s) => ({
+    id: `series:${s.slug}`,
+    group: "Navigation",
+    title: s.name,
+    subtitle: "Series",
+    keywords: ["series", "guide", s.topicTag],
+    href: seriesHref(s.slug),
+  }));
+
+  const topics: Command[] = TOPIC_HUBS.map((hub) => ({
+    id: `topic:${hub.tag}`,
+    group: "Navigation",
+    title: hub.title,
+    subtitle: "Topic hub",
+    keywords: ["topic", hub.tag],
+    href: tagHref(hub.tag),
+  }));
+
+  const navigation = [...pages, ...series, ...topics];
 
   const articles: Command[] = posts.map((post) => ({
     id: `post:${post.slug}`,

@@ -30,6 +30,21 @@ describe("SeriesNav", () => {
     expect(screen.getByRole("link", { name: "Part title 3" })).toBeTruthy();
   });
 
+  it("banner links its heading to the series page", () => {
+    const navigation = getSeriesNavigation(parts[1], parts)!;
+    render(<SeriesNav navigation={navigation} variant="banner" />);
+    expect(
+      screen.getByRole("link", { name: /all parts of production rag/i }).getAttribute("href"),
+    ).toBe("/series/production-rag");
+  });
+
+  it("banner omits the series link for a series without a pillar page", () => {
+    const unlisted = parts.map((p) => ({ ...p, series: "Unlisted" }));
+    const navigation = getSeriesNavigation(unlisted[1], unlisted)!;
+    render(<SeriesNav navigation={navigation} variant="banner" />);
+    expect(screen.queryByRole("link", { name: /all parts of/i })).toBeNull();
+  });
+
   it("footer links previous and next parts", () => {
     const navigation = getSeriesNavigation(parts[1], parts)!;
     render(<SeriesNav navigation={navigation} variant="footer" />);

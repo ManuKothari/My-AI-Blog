@@ -71,23 +71,6 @@ export function getSeriesNavigation(
   };
 }
 
-/** Series with at least two parts, the one with the newest part first. */
-export function getAllSeries(
-  all: PostMeta[],
-): { name: string; parts: PostMeta[] }[] {
-  const byName = new Map<string, PostMeta[]>();
-  for (const post of all) {
-    if (!post.series) continue;
-    byName.set(post.series, [...(byName.get(post.series) ?? []), post]);
-  }
-  const newest = (parts: PostMeta[]) =>
-    Math.max(...parts.map((p) => new Date(p.date).getTime()));
-  return [...byName.entries()]
-    .filter(([, parts]) => parts.length >= 2)
-    .map(([name, parts]) => ({ name, parts: parts.sort(bySeriesPosition) }))
-    .sort((a, b) => newest(b.parts) - newest(a.parts));
-}
-
 /** Buckets posts by UTC year, newest year first, keeping input order inside a year. */
 export function groupPostsByYear(
   posts: PostMeta[],

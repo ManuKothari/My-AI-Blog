@@ -77,6 +77,17 @@ describe("SiteNav menu", () => {
     expect(button.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("lists Series between Writing and Projects and marks it on series pages", () => {
+    navigation.pathname = "/series/production-rag";
+    render(<SiteNav />);
+    const desktop = screen.getByRole("navigation", { name: "Primary" });
+    const labels = within(desktop).getAllByRole("link").map((a) => a.textContent);
+    expect(labels.slice(0, 3)).toEqual(["Writing", "Series", "Projects"]);
+    expect(
+      within(desktop).getByRole("link", { name: "Series" }).getAttribute("aria-current"),
+    ).toBe("page");
+  });
+
   it("marks the current section with aria-current", () => {
     navigation.pathname = "/blog/some-post";
     render(<SiteNav />);

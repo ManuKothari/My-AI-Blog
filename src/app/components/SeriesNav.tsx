@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { SeriesNavigation } from "@/lib/post-relations";
+import { getSeriesByName, seriesHref } from "@/lib/series";
 
 const partLink = "block rounded-lg border border-border p-4 transition-colors hover:text-accent";
 
@@ -15,6 +16,7 @@ export default function SeriesNav({
   variant: "banner" | "footer";
 }) {
   const { name, parts, index, prev, next } = navigation;
+  const definition = getSeriesByName(name);
 
   if (variant === "banner") {
     return (
@@ -22,6 +24,16 @@ export default function SeriesNav({
         <summary className="cursor-pointer font-mono text-sm text-muted">
           Part {index + 1} of {parts.length} · {name}
         </summary>
+        {definition ? (
+          <p className="mt-3 text-sm">
+            <Link
+              href={seriesHref(definition.slug)}
+              className="font-medium text-accent underline-offset-4 hover:underline"
+            >
+              All parts of {name}
+            </Link>
+          </p>
+        ) : null}
         <ol className="mt-3 list-inside list-decimal space-y-1.5 text-sm marker:font-mono marker:text-subtle">
           {parts.map((part) => (
             <li key={part.slug}>

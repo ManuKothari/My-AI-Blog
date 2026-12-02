@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PostMeta } from "@/lib/posts";
 import {
-  getAllSeries,
   getRelatedPosts,
   getSeriesNavigation,
   groupPostsByYear,
@@ -96,22 +95,6 @@ describe("getSeriesNavigation", () => {
     const p2 = post("p2", { series: "S", seriesOrder: 2 });
     expect(getSeriesNavigation(p1, [p1, p2])?.prev).toBeNull();
     expect(getSeriesNavigation(p2, [p1, p2])?.next).toBeNull();
-  });
-});
-
-describe("getAllSeries", () => {
-  it("omits single-part series and lists the newest series first", () => {
-    const all = [
-      post("a1", { series: "Old", seriesOrder: 1, date: "2026-01-01" }),
-      post("a2", { series: "Old", seriesOrder: 2, date: "2026-01-10" }),
-      post("b1", { series: "New", seriesOrder: 1, date: "2026-03-01" }),
-      post("b2", { series: "New", seriesOrder: 2, date: "2026-04-01" }),
-      post("solo", { series: "Solo", seriesOrder: 1, date: "2026-05-01" }),
-      post("plain"),
-    ];
-    const series = getAllSeries(all);
-    expect(series.map((s) => s.name)).toEqual(["New", "Old"]);
-    expect(series[0].parts.map((p) => p.slug)).toEqual(["b1", "b2"]);
   });
 });
 

@@ -8,6 +8,7 @@ import {
   type Command,
   type SearchIndexEntry,
 } from "@/lib/command-palette";
+import { TOPIC_HUBS, tagHref } from "@/lib/topics";
 
 const posts: SearchIndexEntry[] = [
   {
@@ -51,6 +52,21 @@ describe("buildCommands", () => {
       date: "2026-03-01",
     });
     expect(commands.filter((c) => c.group === "Articles")).toHaveLength(3);
+  });
+
+  it("offers the series index, both series, and every topic hub as navigation", () => {
+    const nav = buildCommands({ posts: [] }).filter((c) => c.group === "Navigation");
+    const hrefs = nav.map((c) => c.href);
+    expect(hrefs).toContain("/series");
+    expect(hrefs).toContain("/series/agentic-workflows");
+    expect(hrefs).toContain("/series/production-rag");
+    for (const hub of TOPIC_HUBS) expect(hrefs).toContain(tagHref(hub.tag));
+    expect(new Set(nav.map((c) => c.id)).size).toBe(nav.length);
+  });
+
+  it("finds a series by name", () => {
+    const ranked = rankCommands("production rag", buildCommands({ posts: [] }));
+    expect(ranked[0].href).toBe("/series/production-rag");
   });
 
   it("includes navigation and the theme and copy-link actions", () => {
@@ -98,7 +114,7 @@ describe("rankCommands", () => {
   });
 
   it.each([
-    ["title prefix beats title substring", "agentic", "Agentic RAG with Google ADK"],
+    ["title prefix beats title substring", "agentic rag", "Agentic RAG with Google ADK"],
     ["word start beats mid-word substring", "judge", "Evaluating RAG with a Gemini Judge"],
   ])("ranks title prefix above substring and keyword matches: %s", (_label, query, first) => {
     expect(rankCommands(query, commands)[0].title).toBe(first);
