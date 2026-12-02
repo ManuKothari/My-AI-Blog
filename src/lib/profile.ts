@@ -61,7 +61,7 @@ export type Profile = {
 export const profile: Profile = {
   headline: "Senior Machine Learning Engineer at Apple",
   summary:
-    "Senior Machine Learning Engineer at Apple, where I work on Apple Intelligence — building retrieval-augmented generation pipelines that run on-device to power personal context in photos ranking and retrieval.",
+    "Senior Machine Learning Engineer at Apple, where I work on Apple Intelligence — building retrieval-augmented generation pipelines that run on-device to power personal context in ranking and retrieval. I am now driving agentic workflows.",
   shortBio:
     "Senior ML Engineer at Apple working on Apple Intelligence: on-device RAG, LLM evaluation, and production AI systems. Georgia Tech CS (ML).",
   focusAreas: [
@@ -104,7 +104,7 @@ export const profile: Profile = {
         },
       ],
       highlights: [
-        "Apple Intelligence: RAG pipeline for personal intelligence using on-device models to enhance photos ranking and retrieval",
+        "Apple Intelligence: RAG pipeline for personal intelligence using on-device models to enhance ranking and retrieval",
         "Improved search precision by 4% for high-traffic queries, improving accuracy for millions of global users across international locales",
       ],
     },
@@ -227,22 +227,24 @@ export const profile: Profile = {
   ],
   talks: [],
   speakingTopics:
-    "I write about ML systems at the intersection of research and production. Topics I cover: RAG architecture, agentic AI patterns, LLM evaluation, multimodal embeddings, and the Google AI ecosystem (Gemini, ADK, Vertex AI).",
+    "I write about ML systems at the intersection of research and production. Topics I cover: RAG architecture, agentic AI patterns and workflows, LLM evaluation, multimodal embeddings, and the Google AI ecosystem (Gemini, ADK, Vertex AI).",
   knowsAbout: [
     "Retrieval-Augmented Generation",
     "Large Language Models",
     "LLM evaluation",
     "Agentic AI",
+    "Agentic workflows",
     "Multimodal AI",
     "Search and ranking",
     "Google Gemini",
   ],
   now: {
-    updated: "2026-12-01",
+    updated: "2026-12-02",
     sections: [
       {
         heading: "Writing",
         items: [
+          "Agentic Workflows in Practice, a six-part series on the loop, context, orchestration, evaluation, guardrails, and shipping to production.",
           "Production RAG, a four-part series on multimodal retrieval, advanced retrieval patterns, agentic RAG, and evaluation.",
         ],
       },
@@ -255,7 +257,9 @@ export const profile: Profile = {
       },
       {
         heading: "Exploring",
-        items: ["Agent frameworks and their production trade-offs."],
+        items: [
+          "Driving agentic workflows, and agent frameworks with their production trade-offs.",
+        ],
       },
     ],
   },
