@@ -7,6 +7,7 @@
 import { profile as defaultProfile, type Profile } from "@/lib/profile";
 import type { PostMeta } from "@/lib/posts";
 import { truncateMeta } from "@/lib/seo";
+import { getSeriesByName, seriesHref } from "@/lib/series";
 import {
   absoluteUrl,
   sameAs,
@@ -123,8 +124,47 @@ export function blogPostingSchema(
     publisher: personRef(),
     image: `${url}/opengraph-image`,
     isPartOf: post.series
-      ? { "@type": "CreativeWorkSeries", name: post.series }
+      ? seriesRef(post.series)
       : { "@id": WEBSITE_ID },
+  };
+}
+
+/** CreativeWorkSeries reference; `url` is present once the series has a pillar page. */
+function seriesRef(name: string): JsonObject {
+  const definition = getSeriesByName(name);
+  return {
+    "@type": "CreativeWorkSeries",
+    name,
+    ...(definition ? { url: absoluteUrl(seriesHref(definition.slug)) } : {}),
+  };
+}
+
+/** A listing page whose `mainEntity` is an ordered ItemList of absolute URLs. */
+export function collectionPageSchema(input: {
+  name: string;
+  description: string;
+  path: string;
+  items: { name: string; path: string }[];
+}): JsonObject {
+  return {
+    "@context": CONTEXT,
+    "@type": "CollectionPage",
+    url: absoluteUrl(input.path),
+    name: input.name,
+    description: input.description,
+    inLanguage: defaultSite.language,
+    isPartOf: { "@id": WEBSITE_ID },
+    author: personRef(),
+    mainEntity: {
+      "@type": "ItemList",
+      numberOfItems: input.items.length,
+      itemListElement: input.items.map((item, index) => ({
+        "@type": "ListItem",
+        position: index + 1,
+        name: item.name,
+        url: absoluteUrl(item.path),
+      })),
+    },
   };
 }
 

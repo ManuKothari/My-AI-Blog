@@ -7,6 +7,7 @@ import {
   WEBSITE_ID,
   blogPostingSchema,
   breadcrumbSchema,
+  collectionPageSchema,
   personSchema,
   profilePageSchema,
   serializeJsonLd,
@@ -124,13 +125,22 @@ describe("blogPostingSchema", () => {
     ).toBe("2026-06-01");
   });
 
-  it("marks series membership with CreativeWorkSeries", () => {
+  it("marks series membership with CreativeWorkSeries pointing at the series page", () => {
     const inSeries = blogPostingSchema({ ...post, series: "Production RAG" });
     expect(inSeries.isPartOf).toEqual({
       "@type": "CreativeWorkSeries",
       name: "Production RAG",
+      url: "https://manukothari.com/series/production-rag",
     });
     expect(blogPostingSchema(post).isPartOf).toEqual({ "@id": WEBSITE_ID });
+  });
+
+  it("omits the series url when the series has no pillar page", () => {
+    const undefinedSeries = blogPostingSchema({ ...post, series: "Unlisted" });
+    expect(undefinedSeries.isPartOf).toEqual({
+      "@type": "CreativeWorkSeries",
+      name: "Unlisted",
+    });
   });
 
   it("uses absolute URLs throughout", () => {
@@ -147,6 +157,34 @@ describe("blogPostingSchema", () => {
   it("caps the headline at 110 characters", () => {
     const long = blogPostingSchema({ ...post, title: "word ".repeat(40) });
     expect((long.headline as string).length).toBeLessThanOrEqual(110);
+  });
+});
+
+describe("collectionPageSchema", () => {
+  const page = collectionPageSchema({
+    name: "Production RAG",
+    description: "Four parts.",
+    path: "/series/production-rag",
+    items: [
+      { name: "Part one", path: "/blog/one" },
+      { name: "Part two", path: "/blog/two" },
+    ],
+  });
+
+  it("is a CollectionPage with an absolute url, linked to the site", () => {
+    expect(page["@type"]).toBe("CollectionPage");
+    expect(page.url).toBe("https://manukothari.com/series/production-rag");
+    expect(page.isPartOf).toEqual({ "@id": WEBSITE_ID });
+  });
+
+  it("lists parts as ordered ListItems with absolute urls", () => {
+    const list = page.mainEntity as Record<string, unknown>;
+    expect(list["@type"]).toBe("ItemList");
+    expect(list.numberOfItems).toBe(2);
+    expect(list.itemListElement).toEqual([
+      { "@type": "ListItem", position: 1, name: "Part one", url: "https://manukothari.com/blog/one" },
+      { "@type": "ListItem", position: 2, name: "Part two", url: "https://manukothari.com/blog/two" },
+    ]);
   });
 });
 

@@ -2,8 +2,10 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_OG_IMAGE,
+  INDEX_ROBOTS,
   TITLE_SUFFIX,
   buildArticleMetadata,
+  buildCollectionMetadata,
   buildPageMetadata,
   buildVerification,
   formatPostTitle,
@@ -137,6 +139,46 @@ describe("buildArticleMetadata", () => {
   it("uses the series as the article section", () => {
     const meta = buildArticleMetadata({ ...post, series: "Production RAG" });
     expect(meta.openGraph).toMatchObject({ section: "Production RAG" });
+  });
+});
+
+describe("buildCollectionMetadata", () => {
+  const meta = buildCollectionMetadata({
+    title: "Production RAG: 4-part series",
+    description: "Four parts on retrieval.",
+    path: "/series/production-rag",
+  });
+
+  it("omits images so the file-based series card applies", () => {
+    expect(meta.openGraph).not.toHaveProperty("images");
+    expect(meta.twitter).not.toHaveProperty("images");
+  });
+
+  it("sets canonical, og url, and branded social titles", () => {
+    expect(meta.alternates?.canonical).toBe("/series/production-rag");
+    expect(meta.openGraph?.url).toBe("/series/production-rag");
+    expect(meta.openGraph?.title).toBe(`Production RAG: 4-part series${TITLE_SUFFIX}`);
+  });
+
+  it("switches to an absolute title when the template would exceed 60 characters", () => {
+    const long = "t".repeat(60 - TITLE_SUFFIX.length + 1);
+    expect(
+      buildCollectionMetadata({ title: long, description: "d", path: "/series/x" }).title,
+    ).toEqual({ absolute: long });
+  });
+});
+
+describe("INDEX_ROBOTS", () => {
+  it("allows large snippets, large image previews, and unlimited video previews", () => {
+    expect(INDEX_ROBOTS).toMatchObject({
+      index: true,
+      follow: true,
+      googleBot: {
+        "max-snippet": -1,
+        "max-image-preview": "large",
+        "max-video-preview": -1,
+      },
+    });
   });
 });
 

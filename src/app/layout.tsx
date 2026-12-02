@@ -6,7 +6,7 @@ import SiteHeader from "./components/SiteHeader";
 import CommandPalette from "./components/CommandPalette";
 import ChatBot from "./components/ChatBot";
 import Footer from "./components/Footer";
-import { buildPageMetadata, buildVerification } from "@/lib/seo";
+import { INDEX_ROBOTS, buildPageMetadata, buildVerification } from "@/lib/seo";
 import { absoluteUrl, siteConfig } from "@/lib/site";
 import "./globals.css";
 
@@ -36,17 +36,7 @@ export const metadata: Metadata = {
   authors: [{ name: siteConfig.name, url: absoluteUrl("/about") }],
   creator: siteConfig.name,
   publisher: siteConfig.name,
-  robots: {
-    index: true,
-    follow: true,
-    googleBot: {
-      index: true,
-      follow: true,
-      "max-image-preview": "large",
-      "max-snippet": -1,
-      "max-video-preview": -1,
-    },
-  },
+  robots: INDEX_ROBOTS,
   verification: buildVerification(process.env),
 };
 

@@ -18,6 +18,19 @@ export const TITLE_SUFFIX = " — Manu Kothari";
 /** Total `<title>` budget before search engines start truncating. */
 const TITLE_BUDGET = 60;
 
+/** Site-wide robots: indexable, with full snippet and image previews allowed. */
+export const INDEX_ROBOTS = {
+  index: true,
+  follow: true,
+  googleBot: {
+    index: true,
+    follow: true,
+    "max-image-preview": "large",
+    "max-snippet": -1,
+    "max-video-preview": -1,
+  },
+} as const satisfies NonNullable<Metadata["robots"]>;
+
 export const DEFAULT_OG_IMAGE = {
   url: "/opengraph-image",
   width: 1200,
@@ -109,6 +122,27 @@ export function buildArticleMetadata(post: PostMeta): Metadata {
       tags: post.tags,
       section: post.series ?? post.tags[0],
     },
+    twitter: social.twitter,
+  };
+}
+
+/**
+ * Collection pages (series pillars) carry the same social fields as articles
+ * and omit `images` so the route's file-based `opengraph-image` applies.
+ */
+export function buildCollectionMetadata(input: {
+  title: string;
+  description: string;
+  path: string;
+}): Metadata {
+  const description = truncateMeta(input.description);
+  const socialTitle = `${input.title}${TITLE_SUFFIX}`;
+  const social = baseSocial(input.path, socialTitle, description);
+  return {
+    title: formatPostTitle(input.title),
+    description,
+    alternates: social.alternates,
+    openGraph: { type: "website", ...social.openGraph },
     twitter: social.twitter,
   };
 }
