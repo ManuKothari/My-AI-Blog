@@ -65,6 +65,17 @@ describe("Gemini routes", () => {
     expect(mocks.streamText).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["null", "null"],
+    ["empty object", "{}"],
+    ["non-array messages", JSON.stringify({ messages: "x" })],
+  ])("chat: a %s body returns 400 and never calls streamText", async (_label, body) => {
+    const response = await chat(post(body));
+
+    expect(response.status).toBe(400);
+    expect(mocks.streamText).not.toHaveBeenCalled();
+  });
+
   it("analyze still answers a missing image with 400 Missing image data", async () => {
     const response = await analyze(post(JSON.stringify({ prompt: "no image" })));
 

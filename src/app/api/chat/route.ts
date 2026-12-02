@@ -26,7 +26,10 @@ async function loadBlogContent(): Promise<string> {
 export async function POST(req: Request) {
   const body = await readJsonBody(req, CHAT_MAX_BODY_BYTES);
   if (!body.ok) return body.response;
-  const { messages } = body.data as { messages: Parameters<typeof convertToModelMessages>[0] };
+  const { messages } = (body.data ?? {}) as { messages?: unknown };
+  if (!Array.isArray(messages)) {
+    return new Response("Missing messages", { status: 400 });
+  }
 
   const blogContent = await loadBlogContent();
 
@@ -47,7 +50,9 @@ Guidelines:
 - Be friendly but professional
 - Use code examples when relevant
 - Keep responses focused and under 300 words unless the question requires more detail`,
-    messages: await convertToModelMessages(messages),
+    messages: await convertToModelMessages(
+      messages as Parameters<typeof convertToModelMessages>[0],
+    ),
   });
 
   return result.toUIMessageStreamResponse();
