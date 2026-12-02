@@ -1,36 +1,36 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# manukothari.com
 
-## Getting Started
+Personal site and engineering notebook for Manu Kothari, built with Next.js 16 (App Router), MDX, and Tailwind CSS 4. The canonical origin is `https://manukothari.com`.
 
-First, run the development server:
+## Development
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install --registry https://registry.npmjs.org
+npm run dev        # http://localhost:3000
+npm run lint
+npm run typecheck
+npm run build && npm run start
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Fonts (Geist, Geist Mono) are vendored under `src/app/fonts/`, so builds run offline.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Testing
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+npm test           # vitest run (non-interactive)
+npm run test:watch
+```
 
-## Learn More
+Tests live in `__tests__/`, mirroring the source path, and run on Vitest with React Testing Library. Vitest cannot render async Server Components, so server-rendered output is verified by the site audit below.
 
-To learn more about Next.js, take a look at the following resources:
+## Site audit
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+`npm run audit:site` crawls the sitemap and the legacy URL inventory on a running server, then checks canonical links, Open Graph tags, JSON-LD, feed autodiscovery, in-page anchors, forbidden domains, and HTTP status.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```bash
+npm run build && npm run start &
+npm run audit:site -- --report-only            # print findings, always exit 0
+npm run audit:site -- --path /blog/tags --exact
+```
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Flags: `--base URL` (server to crawl, default `http://localhost:3000`), `--origin URL` (expected canonical origin, default `https://manukothari.com`), `--path PREFIX`, `--exact`, `--report-only`. The run ends with `Audited N URLs: M violations` and exits 1 on any violation unless `--report-only` is set.
