@@ -1,4 +1,5 @@
 import type { PostMeta } from "@/lib/posts";
+import { normalizeTag } from "@/lib/topics";
 
 export type SeriesNavigation = {
   name: string;
@@ -7,11 +8,6 @@ export type SeriesNavigation = {
   prev: PostMeta | null;
   next: PostMeta | null;
 };
-
-/** Every tag comparison goes through here so the rule lives in one place. */
-function tagKey(tag: string): string {
-  return tag.trim().toLowerCase();
-}
 
 const byDateDesc = (a: PostMeta, b: PostMeta) =>
   new Date(b.date).getTime() - new Date(a.date).getTime();
@@ -34,7 +30,7 @@ export function getRelatedPosts(
   all: PostMeta[],
   limit = 3,
 ): PostMeta[] {
-  const currentTags = new Set(current.tags.map(tagKey));
+  const currentTags = new Set(current.tags.map(normalizeTag));
   const eligible = all.filter(
     (p) =>
       p.slug !== current.slug &&
@@ -43,7 +39,7 @@ export function getRelatedPosts(
   const scored = eligible
     .map((post) => ({
       post,
-      score: new Set(post.tags.map(tagKey).filter((t) => currentTags.has(t)))
+      score: new Set(post.tags.map(normalizeTag).filter((t) => currentTags.has(t)))
         .size,
     }))
     .filter((entry) => entry.score > 0)
