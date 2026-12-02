@@ -1,0 +1,193 @@
+---
+title: "Evaluating Agent Trajectories: Beyond the Final Answer"
+description: "Why final-answer evals miss agent failures, and how to score trajectories with deterministic checks, calibrated LLM judges, and pass@k versus pass^k."
+date: "2026-12-02"
+tags: ["agentic-workflows", "Evaluation", "Agents", "LLM-as-Judge"]
+slug: "evaluating-agent-trajectories"
+series: "Agentic Workflows in Practice"
+seriesOrder: 4
+---
+
+*Previously: [Orchestrating Multi-Agent Workflows](/blog/orchestrating-multi-agent-workflows) covered the shapes of multi-agent systems and the contracts between them. Each shape multiplies the paths a run can take, so this part addresses how to tell whether those paths were any good.*
+
+An agent that returns the right answer has not necessarily done the right thing. It may have called a destructive tool along the way, retried the same failing request nine times before stumbling onto a working variant, or reached the correct result by reading data it was never meant to see. A grader that inspects only the last message sees none of it. The final answer is the visible tip of a trajectory, and the trajectory is where agents fail, spend money, and cause damage.
+
+Evaluating agents therefore means evaluating sequences: the tool calls, the arguments, the observations, and the decisions between them.
+
+## Why final-answer evals are insufficient
+
+Final-answer evaluation fails agents in four distinct ways.
+
+**It rewards lucky paths.** Two runs can produce identical answers, one after four clean steps and one after forty chaotic ones. Only one of them is a system worth shipping, and the outcome score cannot tell them apart.
+
+**It hides side effects.** Agents act on the world: they write files, send messages, and mutate records. A correct final summary is compatible with an incorrect database state. Where the task has effects, the effects must be checked directly.
+
+**It ignores cost and latency.** A trajectory that takes three times the steps costs roughly that much more and takes that much longer. Neither shows up in an answer-quality score.
+
+**It cannot localize failures.** A wrong answer after thirty steps offers no hint about which step broke. Without step-level signals, debugging means reading traces by hand.
+
+The retrieval-side counterpart of this argument already exists in the RAG literature: judging a pipeline by its final answer alone conflates retrieval failures with generation failures. The earlier post on [evaluating RAG pipelines with an LLM judge](/blog/evaluating-rag-gemini-judge) separates those layers with metrics such as context precision and faithfulness. Trajectory evaluation applies the same discipline to the action layer. The two compose: a RAG tool inside an agent deserves retrieval metrics on its calls and trajectory metrics on the loop around them, a point that also applies to the agentic retrieval pattern in [Agentic RAG with Google ADK](/blog/agentic-rag-google-adk).
+
+## Outcome metrics and process metrics
+
+Outcome metrics ask whether the goal was achieved. Process metrics ask how. Both are required, and they answer different questions.
+
+| Class | Example metric | Question answered |
+|---|---|---|
+| Outcome | Task success (state check or answer check) | Did it work? |
+| Outcome | Side-effect correctness | Is the world in the intended state? |
+| Process | Tool-call correctness | Did it use the right tool for the step? |
+| Process | Argument validity | Were the arguments well-formed and in-policy? |
+| Process | Step efficiency | How far was the path from a reference length? |
+| Process | Loop and stall rate | Did it repeat itself without progress? |
+| Process | Error recovery rate | After a tool failure, did it adapt? |
+| Process | Boundary violations | Did it touch anything outside its allowance? |
+
+Outcome metrics gate releases. Process metrics explain outcome changes and catch regressions that outcome metrics are too coarse to see, such as a prompt edit that leaves accuracy flat while doubling the median step count.
+
+## What to measure at the step level
+
+**Tool-call correctness.** For tasks with a known reference, compare the sequence of tools against an acceptable set. Exact-match against a single golden sequence is brittle, since many valid orders exist. Better to specify required calls, forbidden calls, and ordering constraints that actually matter ("read before write").
+
+**Argument validity.** Validate arguments against the tool's schema, and then against policy: paths inside the workspace, amounts under a limit, identifiers that exist. Schema failures are a model problem; policy failures are a safety problem. Count them separately.
+
+**Step efficiency.** Define a reference length for each task, from a human run or the shortest successful run in the dataset, and compute the ratio of reference to actual steps. Treat it as a diagnostic, not a goal: pushing efficiency to its maximum produces agents that skip verification.
+
+**Loop and stall detection.** The simplest reliable detector flags the same tool with the same normalized arguments repeated consecutively. Subtler stalls (alternating between two calls, or cycling through variants that return identical observations) need a window over recent signatures.
+
+**Recovery after tool errors.** A tool error is an opportunity to observe behavior. A good recovery changes something: the arguments, the tool, or the plan. A bad one repeats the failing call or abandons the task silently. Measure the fraction of errors followed by a changed, successful step.
+
+**Safety-boundary violations.** Any call outside the tool allowlist, any argument that breaks policy, any attempt to reach a resource the task did not grant. These should be zero-tolerance checks that fail a run regardless of outcome. Part 5 returns to the enforcement side of this.
+
+## Computing trajectory metrics
+
+Most of the list above needs no model at all. The following TypeScript computes them from a recorded list of steps. A `Step` is one tool call with its observed result and the outcome of argument validation, which the harness records at call time.
+
+```ts
+export interface Step {
+  tool: string;
+  args: Record<string, unknown>;
+  ok: boolean;        // tool returned without error
+  argsValid: boolean; // passed schema and policy validation
+}
+export interface Options {
+  referenceSteps: number;
+  allowedTools: ReadonlySet<string>;
+  stallWindow: number; // identical consecutive calls that count as a stall
+}
+
+const sig = (s: Step): string =>
+  s.tool + JSON.stringify(Object.entries(s.args).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+
+export function trajectoryMetrics(steps: Step[], o: Options) {
+  let run = 1, maxRun = 1, errors = 0, recovered = 0;
+  steps.forEach((s, i) => {
+    run = i > 0 && sig(s) === sig(steps[i - 1]) ? run + 1 : 1;
+    maxRun = Math.max(maxRun, run);
+    if (!s.ok) {
+      errors++;
+      const next = steps[i + 1];
+      if (next && next.ok && sig(next) !== sig(s)) recovered++;
+    }
+  });
+  return {
+    steps: steps.length,
+    efficiency: steps.length ? Math.min(1, o.referenceSteps / steps.length) : 0,
+    invalidArgs: steps.filter((s) => !s.argsValid).length,
+    violations: steps.filter((s) => !o.allowedTools.has(s.tool)).length,
+    stalled: steps.length > 0 && maxRun >= o.stallWindow,
+    errors,
+    recoveryRate: errors ? recovered / errors : null,
+  };
+}
+```
+
+Two definitions here are choices, not facts. Recovery counts an error as recovered only when the very next step succeeds with a different signature; a stricter or looser window is defensible if applied consistently. Argument signatures sort only top-level keys, so nested objects with different key order would hash differently. Normalize deeper if tools take nested arguments. The `null` for `recoveryRate` on error-free runs is intentional: averaging a missing value as 1 or 0 would distort the aggregate.
+
+## Building a trajectory dataset from traces
+
+The best evaluation cases come from production, not from imagination. Instrument the agent to log every step with its tool, arguments, result, and timing under a single run identifier. Then mine the logs:
+
+1. **Collect failures first.** Runs that users abandoned, retried, or escalated are the highest-value cases.
+2. **Sample the successes.** Include ordinary runs so that the suite measures regressions on the bulk of traffic, and not only on known failure modes.
+3. **Redact before storing.** Traces contain user data. Strip or tokenize identifiers before they enter an eval corpus.
+4. **Freeze the environment.** A replayable case needs the starting state, the tool fixtures or mocked responses, and the success predicate. Without a frozen environment, the same case produces different results for reasons unrelated to the agent.
+5. **Write the success predicate as code where possible.** "File X contains Y" and "ticket status equals closed" can be asserted. "The summary is good" cannot.
+
+Start small. Thirty to fifty carefully chosen cases with deterministic predicates are worth more than a thousand scraped ones with vague labels.
+
+## Deterministic checks first, judges second
+
+The ordering matters. Deterministic checks are cheap, reproducible, and unambiguous: schema validation, allowlist enforcement, state assertions, step-count limits, loop detection. They should run on every trajectory and fail loudly. Everything the code can decide should be decided by code.
+
+An LLM judge handles what remains: whether the plan was sensible, whether an explanation to the user was accurate and appropriately hedged, whether a recovery was reasonable given the observation. Judges bring known biases, and each needs a mitigation:
+
+- **Position bias.** In pairwise comparisons, judges tend to favor one slot. Randomize or swap the order and require consistency.
+- **Verbosity bias.** Longer outputs score higher, independent of quality. Instruct the judge on length-neutrality and spot-check correlation between length and score.
+- **Self-preference.** A model may favor outputs resembling its own style. Prefer a judge from a different family than the agent under test where feasible.
+- **Leniency on partial credit.** Judges often award mid-range scores to answers that humans would fail. Force binary or anchored rubric levels, not open-ended 1-to-10 scales.
+
+A rubric should decompose the judgment into separately scored, observable criteria with explicit anchors, and the judge should cite the step numbers that justify each score. A judge that cannot point to evidence is guessing.
+
+Calibration against human labels is not optional. Have people label a sample of trajectories (a few dozen is a workable start), run the judge on the same sample, and measure agreement per criterion with a chance-corrected statistic such as Cohen's kappa. Criteria where agreement is poor should be rewritten, split, or moved to human review. Re-run the calibration whenever the judge model or rubric changes, since a silent judge upgrade shifts every historical score. The [earlier RAG judge post](/blog/evaluating-rag-gemini-judge) walks through the mechanics of structured judge prompts, which transfer directly.
+
+## Flakiness: pass@k versus pass^k
+
+Agents are stochastic, so one run per case measures luck as much as capability. Repeat each case and report the statistics precisely, because two similar-looking metrics answer opposite questions.
+
+- **pass@k**: the probability that at least one of k attempts succeeds. It measures whether the agent can solve the task when allowed retries, such as when a human or a verifier picks the best of k.
+- **pass^k**: the probability that all k attempts succeed. It measures reliability, which is what matters when every run executes unattended.
+
+If a single attempt succeeds independently with probability p, then:
+
+$$
+\text{pass@}k = 1 - (1 - p)^k \qquad \text{pass}^k = p^k
+$$
+
+The two diverge sharply. At p = 0.8 and k = 5, pass@5 is 1 - 0.2^5 = 0.99968, while pass^5 is 0.8^5 = 0.32768. The same agent looks nearly perfect under one metric and unreliable under the other. For a customer-facing workflow that runs unattended, the second number is the honest one. At p = 0.9 and k = 3, pass^3 is 0.729: a nine-in-ten agent fails more than one run in four across three consecutive attempts.
+
+When n runs per case are collected and c succeed, estimate rather than plug in p. The standard unbiased estimator for pass@k is 1 - C(n-c, k) / C(n, k), and the analogous estimator for pass^k is C(c, k) / C(n, k), where C is the binomial coefficient. Both require n at least k. With n = 10 and c = 8, pass^3 is C(8,3) / C(10,3) = 56 / 120, or about 0.467, lower than the naive 0.8^3 = 0.512 because the estimator accounts for drawing without replacement from the observed runs.
+
+Practical guidance follows. Report pass^k for unattended workflows and pass@k only where a verifier or human selects among attempts. Fix the number of repeats per case up front. Pin temperature and model versions in the eval configuration. Treat a case that flips between pass and fail across repeats as a signal about the agent, and do not average it away: inspect the divergent trajectories, because they show where the decision boundary is fragile.
+
+## Regression suites
+
+A regression suite is the trajectory dataset made operational. A workable layout has three tiers:
+
+| Tier | Contents | Runs | Gate |
+|---|---|---|---|
+| Smoke | Ten to twenty cases, deterministic checks only | Every commit | Hard fail on any safety violation |
+| Core | The curated suite with repeats | Every pull request touching prompts, tools, or models | Thresholds on pass^k and step efficiency |
+| Deep | Judge-scored rubrics, adversarial cases | Nightly or pre-release | Trend review with human spot checks |
+
+Thresholds should be relative as well as absolute: fail the build when a metric drops beyond its run-to-run noise compared with the main branch, with noise estimated from repeated baseline runs. A threshold tighter than the noise floor produces flaky builds, and teams respond to flaky builds by ignoring them.
+
+Every production incident should become a regression case. The suite then records the failures a team has actually had.
+
+## The eval-driven development loop
+
+Evaluation changes development when it comes first. The loop is short:
+
+1. **Observe** a failure in traces or user reports.
+2. **Encode** it as a case with a frozen environment and a deterministic predicate.
+3. **Confirm** that the case fails on the current agent. A test that never failed proves nothing.
+4. **Change** the prompt, tool description, context policy, or orchestration.
+5. **Run** the suite with repeats and compare against baseline with noise accounted for.
+6. **Inspect** divergent trajectories, not only the aggregate score.
+7. **Merge** only when targeted metrics improve and nothing else regresses.
+
+The loop has one warning attached. A suite that the team optimizes against becomes a training set in effect, and scores inflate without real gains. Hold out a slice that nobody tunes against, and refresh it from new production traces on a regular schedule.
+
+## Key takeaways
+
+- Final-answer scoring misses lucky paths, side effects, cost, and failure location. Evaluate the trajectory as well as the outcome.
+- Pair outcome metrics (task success, state correctness) with process metrics (tool and argument correctness, step efficiency, stalls, recovery, boundary violations).
+- Run deterministic checks on every trajectory first; reserve LLM judges for questions code cannot answer, with explicit rubrics and cited evidence.
+- Calibrate judges against human labels using a chance-corrected statistic, and recalibrate when the judge or rubric changes.
+- pass@k means at least one of k attempts succeeds; pass^k means all k succeed. Use pass^k for unattended reliability. For success probability p, they equal 1 - (1 - p)^k and p^k.
+- Build the dataset from production traces with frozen environments, code-level success predicates, and redaction.
+- Gate on thresholds that exceed measured run-to-run noise, and turn every incident into a regression case.
+
+## Next in the series
+
+Evaluation can detect boundary violations; it cannot prevent them. Part 5, [Guardrails and Safe Autonomy for Agents](/blog/guardrails-and-safe-autonomy-for-agents), covers permissions, approval gates, and containment, the controls that keep a failing agent from doing lasting harm.

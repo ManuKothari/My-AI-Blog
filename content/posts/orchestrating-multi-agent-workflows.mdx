@@ -1,0 +1,234 @@
+---
+title: "Orchestrating Multi-Agent Workflows: Patterns, Handoffs, and Failure Budgets"
+description: "Four orchestration patterns for agent systems, when multiple agents earn their cost, and a typed task-graph executor with bounded concurrency and retries."
+date: "2026-12-02"
+tags: ["agentic-workflows", "Agents", "Orchestration", "Architecture"]
+slug: "orchestrating-multi-agent-workflows"
+series: "Agentic Workflows in Practice"
+seriesOrder: 3
+---
+
+*Previously: [Context Engineering for Long-Running Agents](/blog/context-engineering-for-long-running-agents) covered how a single agent keeps its working memory useful over many steps. This part asks what happens when one agent is no longer the right unit of work.*
+
+Multi-agent systems have an image problem of their own making. The diagrams feature a manager, a researcher, a coder, and a critic, each with a job title and a dotted arrow to the others. The implication is that an org chart of language models will behave like an org chart of people. It will not. People carry context between meetings for free; agents carry only what is written down and handed over. Orchestration is the discipline of deciding what gets written down.
+
+This post treats orchestration as an engineering problem with four recurring shapes, a short list of conditions under which splitting work across agents pays off, and a contract-first approach to handoffs and failure. It closes with a small, runnable task-graph executor in plain TypeScript.
+
+## Start with the single agent
+
+A single agent with good tools and well-managed context is the baseline every multi-agent design must beat. It has one history, so there is nothing to reconcile. It has one budget, so cost is legible. It fails in one place, so debugging has a single trace to read.
+
+Splitting that agent into several adds three things: coordination overhead, extra model calls, and new failure surfaces at every boundary. The split must buy something that outweighs all three. The legitimate purchases are few:
+
+- **Context isolation.** A subtask needs to read forty files to produce a three-line answer. Running it in a separate context keeps the forty files out of the parent's window. The [previous part](/blog/context-engineering-for-long-running-agents) argued that context is the scarce resource; isolation is how it gets protected.
+- **Parallelism.** Independent subtasks can run concurrently, so wall-clock time falls even though total compute does not.
+- **Independent verification.** A reviewer that never saw the author's reasoning is less likely to inherit its mistakes.
+- **Different capabilities or permissions.** One worker holds write access to a repository; another can only read. Separating them is a security boundary, not a stylistic one.
+
+Specialization by persona ("a senior engineer agent", "a QA agent") is not on the list. Without a distinct tool set, context, or permission, a persona is a system prompt, and one agent can wear several of those in sequence.
+
+## Four orchestration patterns
+
+Most production systems are combinations of the same four shapes.
+
+### Sequential pipeline
+
+Step B consumes the output of step A. Extract, then transform, then summarize. The pipeline is the right default whenever later steps depend on earlier outputs, because the dependency is the design. Running dependent steps concurrently does not save time; it produces guesses about inputs that do not yet exist. The cost is latency: total time is the sum of the stages. Pipelines also compound error, since a flaw in stage one is a fact to stage two.
+
+### Parallel fan-out and fan-in
+
+A coordinator splits work into independent pieces, runs them concurrently, and merges the results. Reviewing twelve files, researching five competitors, and running one query against several data sources all fit. The hard part is the fan-in. Merging free-form prose from five workers is another model call with its own failure modes, so the strongest designs make workers return structured results that a deterministic reducer can combine, with the model reserved for the final synthesis.
+
+### Planner, worker, validator
+
+A planner decomposes the goal into tasks. Workers execute them. A validator checks each result against the acceptance criteria that the planner wrote down in advance. The pattern earns its keep when output quality is checkable. Tests pass or fail, a schema validates or does not, a citation resolves or does not. When the validator can only offer an opinion, it becomes an expensive second author, and the loop it creates (revise, re-check, revise) needs a hard cap.
+
+### Orchestrator and subagents with isolated contexts
+
+A long-lived orchestrator holds the plan and delegates bounded tasks to subagents. Each subagent starts with a fresh context containing only its task, the references it needs, and an output format. It returns a compact result and its context is discarded. This is the pattern behind most coding-agent "delegate" features, and it is the most direct application of context isolation. The orchestrator's window grows by a summary per task instead of a transcript per task.
+
+| Pattern | Best for | Main risk |
+|---|---|---|
+| Sequential pipeline | Dependent steps, staged transformation | Error compounding, latency |
+| Fan-out / fan-in | Independent items, breadth-first research | Lossy or inconsistent merge |
+| Planner-worker-validator | Work with checkable acceptance criteria | Unbounded revise loops |
+| Orchestrator-subagent | Large exploration, context protection | Over-delegation, summary loss |
+
+## When multi-agent is theatre
+
+A multi-agent design is theatre when removing it would change the diagram but not the results. Several tells recur:
+
+- **Agents that pass the same context to each other.** If every agent receives the full conversation, there is no isolation, and the system pays for N model calls to approximate one.
+- **A critic with no ground truth.** A model asked to "review" its sibling's prose will usually find something to say. That is not verification.
+- **Roles that map to prompts, not to tools or permissions.**
+- **Serial handoffs dressed as collaboration.** A chain of three agents where each rewrites the previous output is a pipeline with extra variance.
+
+The honest test is an ablation: run the same task set through a single agent with the same tools and compare outcome quality, cost, and latency. Part 4 of this series covers how to measure that comparison properly. Absent such a comparison, the single agent is the default, and the burden of proof sits with the architecture that costs more.
+
+Cost deserves a plain statement. Every additional agent re-reads whatever context it is given. If a 20,000-token brief is handed to five workers, the five of them consume 100,000 input tokens before doing any work, and each also pays for its own tool calls and outputs. Prompt caching can discount repeated prefixes on providers that support it, but the discount depends on the provider and on prefixes remaining byte-identical, so it belongs in measurement rather than assumption. Fan-out reduces latency and multiplies spend; the two should be priced together.
+
+## Decomposition and the dependency graph
+
+Planning quality sets the ceiling for everything downstream. A usable plan is a directed acyclic graph: nodes are tasks, edges are data dependencies. Each node needs four things:
+
+1. A stable identifier.
+2. The identifiers of the tasks it depends on.
+3. An input specification: what to do and which references to read.
+4. Acceptance criteria that a machine can check, or at least a reviewer can apply without guessing.
+
+Good decomposition follows data flow rather than job titles. Tasks should be sized so that one agent can finish within a comfortable context budget, and so that the output of each is small enough to be passed along without compression. Two tasks that edit the same file are not independent, whatever the planner believes; the graph must carry that edge, or the executor must serialize writes to shared resources.
+
+Plans should also be falsifiable. A plan that states "analyze the codebase and fix the bugs" has one node and no information. A plan that states "locate the three failing tests; for each, produce a minimal patch; run the suite" has structure that an executor can schedule and a validator can check.
+
+## Pass state by reference
+
+The cheapest handoff is a pointer. When a worker produces a 6,000-token analysis, the orchestrator does not need the analysis. It needs to know that the analysis exists, where it lives, whether the task succeeded, and what the next task should read. Storing artifacts in a file, a database row, or an object store and passing the reference keeps the orchestrator's context small and the artifacts inspectable after the fact.
+
+The same logic applies to the plan. The plan belongs in durable storage that every participant can read, with the orchestrator updating status fields as work completes. A plan that exists only in the orchestrator's context dies when that context is compacted, a failure mode covered in the previous part. By-reference state also gives crash recovery for free: a restarted orchestrator rereads the plan and resumes at the first incomplete node.
+
+## Handoff contracts
+
+A handoff is an API. It deserves the same discipline as one.
+
+**Inputs** should be structured: a task identifier, an objective, references to upstream artifacts, constraints, and an output schema. Free-form instructions invite each worker to reinterpret the task.
+
+**Outputs** should end with a completion summary in a fixed shape, so the orchestrator can branch on it without parsing prose:
+
+```json
+{
+  "taskId": "patch-auth-tests",
+  "status": "ok",
+  "summary": "Fixed token expiry comparison; 3 tests now pass.",
+  "outputRef": "artifacts/patch-auth-tests.diff",
+  "openIssues": []
+}
+```
+
+The status field must be a closed set. Three values cover most needs: `ok`, `failed` (the task could not be done, with a reason), and `needs_input` (the task is blocked on a decision that only a human or the orchestrator can make). A worker that reports `ok` with caveats buried in the summary has defeated the contract. Validate the shape at the boundary with a schema, and treat a malformed summary as a failed attempt, not as a message to interpret.
+
+## Failure handling
+
+Multi-step systems fail often, and cheaply recoverable failures should not become expensive ones. A workable policy has three layers.
+
+**Retries with a budget.** Transient failures (a timeout, a malformed response, a flaky tool) merit another attempt. Cap attempts per task, and cap total retries per run, or a single stubborn node will consume the budget meant for the whole graph. Retrying an identical call after a deterministic failure is the oldest loop in the book; if the failure is not transient, the retry should change something, such as the prompt or the model, or it should not happen.
+
+**Partial results.** When one branch fails, independent branches should still finish. Dependents of the failed node are skipped, not attempted with missing input. The final report states which nodes succeeded, which failed, and which were skipped because of them. Four of five research summaries delivered with an honest gap is more useful than an exception.
+
+**Escalation to a human.** Some failures are decisions in disguise: ambiguous requirements, conflicting constraints, an action that crosses a permission boundary. These should surface as `needs_input` with the evidence collected so far, rather than being resolved by a retry loop's best guess. Escalation is a designed exit, and the next part of this series treats the guardrails around it in depth.
+
+## A small orchestrator in TypeScript
+
+The executor below runs a task graph with bounded concurrency and a per-task attempt budget. The agent runner is injected as a function, so the orchestration logic stays testable without a model. A task's upstream results arrive as references, in line with the by-reference principle above.
+
+```ts
+export interface Task {
+  id: string;
+  dependsOn: string[];
+  objective: string;
+}
+export interface Output { summary: string; outputRef: string }
+export type Runner = (
+  task: Task,
+  upstream: Record<string, string>, // dependency id -> outputRef
+) => Promise<Output>;
+export interface Result {
+  taskId: string;
+  status: "ok" | "failed" | "skipped";
+  attempts: number;
+  summary: string;
+  outputRef?: string;
+}
+
+async function execute(
+  task: Task,
+  upstream: Record<string, string>,
+  run: Runner,
+  maxAttempts: number,
+): Promise<Result> {
+  let lastError = "unknown error";
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const out = await run(task, upstream);
+      return { taskId: task.id, status: "ok", attempts: attempt, ...out };
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  return { taskId: task.id, status: "failed", attempts: maxAttempts, summary: lastError };
+}
+```
+
+The scheduling loop starts every ready task up to the concurrency limit, skips tasks whose dependencies did not succeed, and waits for any running task to finish before looking again.
+
+```ts
+export async function runGraph(
+  tasks: Task[],
+  run: Runner,
+  opts: { concurrency: number; maxAttempts: number },
+): Promise<Map<string, Result>> {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  for (const t of tasks)
+    for (const d of t.dependsOn)
+      if (!byId.has(d)) throw new Error(`${t.id} depends on unknown task ${d}`);
+
+  const results = new Map<string, Result>();
+  const running = new Map<string, Promise<void>>();
+  const pending = new Set(byId.keys());
+
+  while (pending.size > 0 || running.size > 0) {
+    let progressed = false;
+    for (const id of [...pending]) {
+      const task = byId.get(id)!;
+      const deps = task.dependsOn.map((d) => results.get(d));
+      if (deps.some((r) => r === undefined)) continue; // dependency unfinished
+      if (deps.some((r) => r!.status !== "ok")) {
+        results.set(id, { taskId: id, status: "skipped", attempts: 0, summary: "upstream task did not succeed" });
+        pending.delete(id);
+        progressed = true;
+        continue;
+      }
+      if (running.size >= opts.concurrency) break;
+      const upstream = Object.fromEntries(deps.map((r) => [r!.taskId, r!.outputRef!]));
+      pending.delete(id);
+      progressed = true;
+      running.set(id, execute(task, upstream, run, opts.maxAttempts).then((r) => {
+        results.set(id, r);
+        running.delete(id);
+      }));
+    }
+    if (running.size > 0) await Promise.race(running.values());
+    else if (!progressed) throw new Error(`cycle among: ${[...pending].join(", ")}`);
+  }
+  return results;
+}
+```
+
+Several properties are worth verifying. `execute` never rejects, since it catches every runner error, so `Promise.race` cannot throw and a failing task cannot crash its siblings. A skipped task is recorded synchronously and can unblock further skips on the next pass, which is why `progressed` is tracked: with nothing running and no progress, the only remaining explanation is a cycle among pending tasks, and the function says so instead of spinning. Because `running.size` never exceeds `opts.concurrency`, the bound holds under any graph shape. The `outputRef!` assertion is safe because a result with status `ok` always carries one from `Output`.
+
+What the sketch omits is deliberate: a run-wide retry budget, backoff between attempts, a timeout per task, and persistence of `results` so that a restarted process resumes. Each is a small addition to this skeleton, and each belongs in a production version.
+
+## Choosing between the shapes
+
+A short decision procedure covers most cases:
+
+1. If the task fits one agent's context and has no independent parts, use one agent.
+2. If steps depend on each other, use a pipeline and invest in the handoff contract.
+3. If parts are independent and merge cleanly, fan out, with a deterministic reducer where possible.
+4. If results can be checked mechanically, add a validator with a capped revision loop.
+5. If exploration would flood the main context, delegate to isolated subagents and keep only summaries.
+
+Framework choices, covered in [The Agentic AI Stack](/blog/agentic-ai-stack-frameworks), change the syntax of these patterns without changing the trade-offs. A graph library and a hand-written loop face the same questions about contracts, budgets, and failure.
+
+## Key takeaways
+
+- A single well-equipped agent is the baseline. Add agents only for context isolation, parallelism, independent verification, or permission separation.
+- Personas without distinct tools, contexts, or permissions are theatre. Test with an ablation against a single agent.
+- Use sequential execution wherever later steps consume earlier outputs; parallelize only genuinely independent nodes.
+- Pass plans and artifacts by reference, store them durably, and keep the orchestrator's context small.
+- Treat handoffs as typed APIs: structured inputs, closed-set status codes, schema-validated summaries.
+- Budget retries, preserve partial results, skip dependents of failed nodes, and escalate decisions to humans instead of guessing.
+- Price fan-out honestly: it trades money for latency, and every added agent re-reads its context.
+
+## Next in the series
+
+Multi-agent systems multiply the number of trajectories that can go wrong, which makes measurement the next problem. Part 4, [Evaluating Agent Trajectories](/blog/evaluating-agent-trajectories), covers how to judge the path an agent took, not only the answer it returned.
