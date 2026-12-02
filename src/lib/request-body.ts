@@ -12,7 +12,9 @@ export const ANALYZE_MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const ANALYZE_MAX_IMAGE_BYTES =
   Math.floor((ANALYZE_MAX_BODY_BYTES - 1024) / 4) * 3;
 
-const TOO_LARGE = "Request body too large";
+/** Body text of a 413; the AI SDK surfaces it as the chat error message. */
+export const REQUEST_TOO_LARGE_MESSAGE = "Request body too large";
+const TOO_LARGE = REQUEST_TOO_LARGE_MESSAGE;
 const INVALID_JSON = "Invalid JSON body";
 
 export type JsonBodyResult =

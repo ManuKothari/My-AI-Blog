@@ -1,7 +1,10 @@
 "use client";
 
 import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport } from "ai";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { prepareChatRequest } from "@/lib/chat-history";
+import { REQUEST_TOO_LARGE_MESSAGE } from "@/lib/request-body";
 
 const SUGGESTIONS = [
   "How does multimodal RAG work?",
@@ -9,15 +12,32 @@ const SUGGESTIONS = [
   "Explain cosine similarity search",
 ];
 
-const ERROR_TEXT =
-  "Couldn't get a reply. Try a shorter message or try again.";
+const ERROR_TEXT = "Couldn't get a reply. Please try again.";
+const TOO_LONG_TEXT =
+  "This conversation is too long to continue. Start a new chat.";
+
+/** Keeps a single pasted message from approaching the server's body cap. */
+const MAX_INPUT_CHARS = 2000;
+
+/** Stable across renders so `useChat` keeps one chat instance. */
+const transport = new DefaultChatTransport({
+  prepareSendMessagesRequest: prepareChatRequest,
+});
 
 /** Chat UI behind the launcher; loaded on first open so the AI SDK stays out of initial JS. */
 export default function ChatPanel({ open }: { open: boolean }) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [input, setInput] = useState("");
-  const { messages, sendMessage, status, error } = useChat();
-  const isStreaming = status === "streaming";
+  const { messages, sendMessage, setMessages, clearError, stop, status, error } =
+    useChat({ transport });
+  // `submitted` covers the gap before the first stream chunk arrives.
+  const busy = status === "submitted" || status === "streaming";
+  const last = messages[messages.length - 1];
+  const awaitingText =
+    busy &&
+    (last === undefined ||
+      last.role === "user" ||
+      !last.parts?.some((p) => p.type === "text" && p.text.length > 0));
 
   useEffect(() => {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -28,9 +48,16 @@ export default function ChatPanel({ open }: { open: boolean }) {
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!input.trim() || isStreaming) return;
-    sendMessage({ text: input.trim() });
+    const text = input.trim();
+    if (!text || busy) return;
+    sendMessage({ text });
     setInput("");
+  }
+
+  function handleNewChat() {
+    stop();
+    setMessages([]);
+    clearError();
   }
 
   return (
@@ -40,11 +67,22 @@ export default function ChatPanel({ open }: { open: boolean }) {
       aria-label="Ask Manu's AI"
       className="fixed bottom-24 right-6 z-50 flex h-[32rem] max-h-[calc(100vh-8rem)] w-96 max-w-[calc(100vw-3rem)] flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-2xl"
     >
-      <div className="border-b border-border bg-surface px-4 py-3">
-        <h3 className="text-sm font-semibold">Ask Manu&apos;s AI</h3>
-        <p className="text-xs text-muted">
-          Ask about RAG, LLMs, multimodal AI, or any blog topic
-        </p>
+      <div className="flex items-start justify-between gap-3 border-b border-border bg-surface px-4 py-3">
+        <div>
+          <h3 className="text-sm font-semibold">Ask Manu&apos;s AI</h3>
+          <p className="text-xs text-muted">
+            Ask about RAG, LLMs, multimodal AI, or any blog topic
+          </p>
+        </div>
+        {messages.length > 0 && (
+          <button
+            type="button"
+            onClick={handleNewChat}
+            className="shrink-0 rounded-lg border border-border px-2 py-1 text-xs text-muted transition-colors hover:bg-background hover:text-foreground"
+          >
+            New chat
+          </button>
+        )}
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
@@ -56,8 +94,9 @@ export default function ChatPanel({ open }: { open: boolean }) {
                 <button
                   key={q}
                   type="button"
+                  disabled={busy}
                   onClick={() => sendMessage({ text: q })}
-                  className="block w-full rounded-lg border border-border px-3 py-2 text-left text-muted transition-colors hover:bg-surface hover:text-foreground"
+                  className="block w-full rounded-lg border border-border px-3 py-2 text-left text-muted transition-colors hover:bg-surface hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {q}
                 </button>
@@ -89,19 +128,17 @@ export default function ChatPanel({ open }: { open: boolean }) {
           </div>
         ))}
 
-        {isStreaming &&
-          messages.length > 0 &&
-          messages[messages.length - 1].role === "user" && (
-            <div className="flex justify-start">
-              <div className="rounded-xl bg-surface px-3 py-2 text-sm">
-                <span className="motion-safe:animate-pulse">Thinking…</span>
-              </div>
+        {awaitingText && (
+          <div className="flex justify-start">
+            <div className="rounded-xl bg-surface px-3 py-2 text-sm">
+              <span className="motion-safe:animate-pulse">Thinking…</span>
             </div>
-          )}
+          </div>
+        )}
 
         {error && (
           <p role="status" className="text-sm text-muted">
-            {ERROR_TEXT}
+            {error.message === REQUEST_TOO_LARGE_MESSAGE ? TOO_LONG_TEXT : ERROR_TEXT}
           </p>
         )}
 
@@ -116,12 +153,13 @@ export default function ChatPanel({ open }: { open: boolean }) {
             onChange={(e) => setInput(e.target.value)}
             placeholder="Ask something..."
             aria-label="Message"
+            maxLength={MAX_INPUT_CHARS}
             className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm placeholder:text-subtle"
-            disabled={isStreaming}
+            disabled={busy}
           />
           <button
             type="submit"
-            disabled={isStreaming || !input.trim()}
+            disabled={busy || !input.trim()}
             className="rounded-lg bg-accent px-4 py-2 text-sm text-accent-contrast transition-colors hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             Send
