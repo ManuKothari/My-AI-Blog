@@ -4,16 +4,21 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import {
   formatPostDate,
+  getAllPosts,
   getAllPostSlugs,
   getPostHeadings,
   getPostMeta,
   type PostMeta,
 } from "@/lib/posts";
+import { getRelatedPosts, getSeriesNavigation } from "@/lib/post-relations";
 import { blogPostingSchema, breadcrumbSchema } from "@/lib/json-ld";
 import { buildArticleMetadata, truncateMeta } from "@/lib/seo";
 import { tagHref } from "@/lib/topics";
+import AuthorCard from "@/app/components/AuthorCard";
 import JsonLd from "@/app/components/JsonLd";
+import PostList from "@/app/components/PostList";
 import ReadingProgress from "@/app/components/ReadingProgress";
+import SeriesNav from "@/app/components/SeriesNav";
 import TableOfContents from "@/app/components/TableOfContents";
 
 export const dynamicParams = false;
@@ -106,6 +111,9 @@ export default async function PostPage({
   if (!meta) notFound();
 
   const headings = await getPostHeadings(slug);
+  const allPosts = await getAllPosts();
+  const seriesNav = getSeriesNavigation(meta, allPosts);
+  const related = getRelatedPosts(meta, allPosts);
 
   const { default: Post } = await import(`@/../content/posts/${slug}.mdx`);
 
@@ -116,10 +124,24 @@ export default async function PostPage({
         <div className="min-w-0">
           <PostBreadcrumb title={meta.title} />
           <PostHeader meta={meta} />
+          {seriesNav ? <SeriesNav navigation={seriesNav} variant="banner" /> : null}
           <TableOfContents headings={headings} variant="inline" />
           <article className="prose max-w-[68ch]">
             <Post />
           </article>
+          {seriesNav ? <SeriesNav navigation={seriesNav} variant="footer" /> : null}
+          <AuthorCard />
+          {related.length > 0 ? (
+            <section aria-labelledby="related-heading" className="mt-12">
+              <h2
+                id="related-heading"
+                className="mb-4 text-2xl font-semibold tracking-tight"
+              >
+                Related articles
+              </h2>
+              <PostList posts={related} variant="compact" showTags={false} headingLevel={3} />
+            </section>
+          ) : null}
         </div>
         <aside className="hidden xl:block">
           <TableOfContents headings={headings} variant="rail" />
