@@ -1,339 +1,334 @@
 ---
-title: "Evaluating RAG Pipelines: Building a Gemini-Powered LLM-as-Judge System"
-description: "How to build an automated evaluation framework for RAG systems using Gemini 2.5 Pro as a judge, covering faithfulness, relevance, context precision, and the RAGAS methodology."
-date: "2026-05-20"
+title: "RAG Evaluation with a Gemini Judge: Metrics and Calibration"
+description: "How to run RAG evaluation with a Gemini LLM judge: define faithfulness, relevance and context precision, write the judge prompt, and calibrate against humans."
+date: "2026-06-23"
+updated: "2026-12-02"
 tags: ["RAG", "Evaluation", "Gemini", "LLM-as-Judge", "Production"]
 slug: "evaluating-rag-gemini-judge"
 series: "Production RAG"
 seriesOrder: 4
 ---
 
-The hardest part of building a RAG system isn't getting it to work. It's knowing *when it stops working*. RAG fails silently — the system retrieves irrelevant context, hallucinates an answer that sounds plausible, and you don't find out until a user complains. Or worse, you push a "improvement" (new embedding model, different chunk size, updated prompts) and have no way to tell whether it actually helped.
+RAG evaluation with an LLM judge works when the judge is treated as a measuring instrument that needs calibration, not as an oracle. Faithfulness, answer relevance, and context precision reduce to simple arithmetic over judge verdicts, and the arithmetic is the easy part. The verdicts carry the error: judges lean lenient, favor the first slot and the longer answer, and rate text resembling their own too kindly. Check judge verdicts against human labels on a few dozen items per metric, report chance-corrected agreement instead of raw agreement, and read the disagreements before reading the scores.
 
-You need an evaluation framework that runs automatically, measures what matters, and catches regressions before your users do. This post builds one from scratch using Gemini 2.5 Pro as an LLM judge, implementing the RAGAS methodology adapted for production use.
+This is part four of [Production RAG](/series/production-rag), after [multimodal retrieval](/blog/multimodal-rag-gemini) and an [agent that decides its own searches](/blog/agentic-rag-google-adk). The post builds a judge on Gemini 2.5 Pro, then spends most of its length on how far the number can be trusted.
 
-## What to measure
+## Why automated RAG scoring is tempting, and where it lies
 
-RAG pipelines have two failure modes: retrieval failures (wrong chunks) and generation failures (wrong answers from right chunks). You need metrics for both.
+RAG fails quietly. A retriever that returns the wrong chunk still yields a fluent answer, and nothing raises an error. Every change (a new embedding model, a chunk-size tweak, an edited prompt, a pattern from [Beyond Naive RAG](/blog/advanced-rag-patterns-production)) needs a before-and-after comparison, and nobody rereads 200 answers by hand after the third change. A judge makes the loop cheap enough to run on every change. The [RAGAS paper](https://arxiv.org/abs/2309.15217) helped popularize the approach with reference-free LLM scoring of retrieval and generation, and the pitch is mostly true. The scores still mislead in four ways.
 
-| Metric | What it catches | Component |
-|---|---|---|
-| **Context Precision** | Irrelevant chunks ranked too high | Retriever |
-| **Context Recall** | Relevant information not retrieved | Retriever |
-| **Faithfulness** | Hallucinations not grounded in context | Generator |
-| **Answer Relevance** | Answers that miss the question | Generator |
+Faithfulness is measured against the retrieved context, not against reality. An answer that accurately restates a stale chunk scores 1.0. The metric audits source discipline, not correctness.
 
-These four metrics, implemented as LLM-as-judge evaluations, give you a complete picture of pipeline health. Let's build each one.
+A mean hides the distribution. A system where every answer has one invented claim in ten and a system where nine answers in ten are flawless and the tenth is wholly invented both average 0.9. They need different fixes.
 
-## Setup
+An empty answer is vacuously perfect. A refusal contains no claims, so none are unsupported, and a pipeline that replies "No relevant information found" to every question scores 1.0. Faithfulness needs relevance beside it and a separate count of claim-free answers.
+
+The judge shares the generator's blind spots. When Gemini writes the answer and Gemini grades it, a misreading that fooled one tends to fool the other.
+
+## What do faithfulness, relevance, and context precision measure?
+
+A RAG pipeline fails at retrieval or at generation, and each metric targets one side. None of the three needs a reference answer.
+
+| Metric | Question it answers | Inputs | Component |
+|---|---|---|---|
+| Faithfulness | Does the retrieved context support what the answer claims? | Answer, chunks | Generator |
+| Answer relevance | Does the answer address what was asked? | Question, answer | Generator |
+| Context precision | Are relevant chunks ranked above irrelevant ones? | Question, ranked chunks | Retriever |
+
+Context recall, the fourth standard metric, needs a reference answer and is omitted from the code here. The companion package implements it.
+
+### Faithfulness
+
+Let C be the atomic claims extracted from the answer. Faithfulness is the fraction the retrieved context supports:
+
+$$
+F = \frac{\left|\{\, c \in C : \text{context supports } c \,\}\right|}{|C|}
+$$
+
+"Supports" needs an operational meaning, or the judge invents one: a passage states the claim or implies it directly. Background knowledge does not count, and neither does the claim being true. A correct claim recalled from memory is unsupported, because nothing in the context can be audited for it. F is undefined when C is empty, so the code returns `None` and leaves the decision to the caller.
+
+### Answer relevance
+
+A free score between 0 and 1 invites mid-range drift, so this version uses three anchored levels: 1.0 for an answer addressing every part of the question, 0.5 for a partial or indirect one, and 0.0 for a non-answer or refusal.
+
+### Context precision
+
+Given chunks in retrieval order with a relevance flag r (1 or 0) for each, let P@i be the share of the first i chunks that are relevant. Context precision averages P@i over the R relevant positions:
+
+$$
+\text{AP} = \frac{1}{R}\sum_{i=1}^{n} \text{P@}i \cdot r_i, \qquad \text{P@}i = \frac{1}{i}\sum_{j=1}^{i} r_j
+$$
+
+The deterministic half:
 
 ```python
-from google import genai
+def average_precision(flags: list[bool]) -> float:
+    """Context precision from per-chunk relevance flags, in retrieval order."""
+    hits, total = 0, 0.0
+    for rank, relevant in enumerate(flags, start=1):
+        if relevant:
+            hits += 1
+            total += hits / rank
+    return total / hits if hits else 0.0
+
+
+print(average_precision([True, True, True, False, False]))   # 1.0
+print(average_precision([False, False, True, True, True]))   # 0.4777...
+```
+
+Three relevant chunks in five score 1.0 at ranks one through three. At ranks three through five, P@3 = 1/3, P@4 = 2/4, and P@5 = 3/5, so AP = (0.333 + 0.5 + 0.6) / 3 = 0.478. Ordering alone more than halves the score.
+
+The metric rewards ranking and nothing else. It ignores relevant chunks that were never retrieved (a recall problem), and "relevant" is the judge's opinion about the question, not about what the answer needed. A chunk that names the topic without containing the fact is the typical false positive.
+
+## How should the judge prompt be designed?
+
+A judge prompt specifies a measurement, and most measurement error is decided there. Six decisions matter. The first is the call itself:
+
+```python
 import json
 
-client = genai.Client()
+from google import genai
+from google.genai import types
+
+client = genai.Client()  # reads GEMINI_API_KEY from the environment
 JUDGE_MODEL = "gemini-2.5-pro"
 
+
 def judge(prompt: str) -> dict:
-    """Call Gemini as a structured judge."""
+    """One judge call that must return a JSON object."""
     response = client.models.generate_content(
         model=JUDGE_MODEL,
         contents=prompt,
-        config={"response_mime_type": "application/json"},
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.0,
+        ),
     )
+    if not response.text:
+        raise ValueError("judge returned an empty response")
     return json.loads(response.text)
 ```
 
-We use Gemini 2.5 Pro as the judge — not Flash — because evaluation requires careful reasoning about whether claims are supported by evidence. The extra quality is worth the cost here since evaluations run offline, not in the hot path.
+Temperature 0 reduces variance without removing it, so measure test-retest agreement by running the judge twice over the same items; that figure caps agreement with anything else. The model choice is a hypothesis. Pro is the default on the theory that claim-level checking benefits from stronger reasoning, and the calibration set below tests it: if Flash agrees with humans as well within the noise, keep the cheaper model.
 
-## Metric 1: Faithfulness
-
-Faithfulness measures whether every claim in the generated answer is grounded in the retrieved context. This catches hallucinations — the most dangerous RAG failure mode.
-
-**Algorithm:**
-1. Decompose the answer into atomic claims
-2. For each claim, check whether it's supported by the context
+Second, decompose before judging. "Is this answer faithful?" collapses into leniency, because one long answer looks broadly reasonable. Atomic claims turn one vague verdict into many checkable ones. Third, define the labels operationally and say what does not count. Fourth, require evidence and check it in code: the verifier copies the supporting sentence verbatim, and a substring test audits the judge itself.
 
 ```python
-def evaluate_faithfulness(
-    answer: str,
-    context: list[str],
-) -> dict:
-    context_block = "\n---\n".join(context)
+DECOMPOSE_PROMPT = """Split the answer into atomic factual claims. Each claim must be one
+statement that can be checked on its own, with pronouns replaced by what they refer to.
+Skip opinions and hedges.
 
-    # Step 1: Decompose into claims
-    decompose_result = judge(f"""Decompose the following answer into a list of atomic factual claims.
-Each claim should be a single, verifiable statement.
+Answer:
+{answer}
 
-Answer: {answer}
+Return JSON: {{"claims": ["...", "..."]}}"""
 
-Respond as JSON: {{"claims": ["claim 1", "claim 2", ...]}}""")
+VERIFY_PROMPT = """You are auditing an answer against the passages it was given.
 
-    claims = decompose_result["claims"]
-    if not claims:
-        return {"score": 1.0, "claims": [], "unsupported": []}
+For each numbered claim, decide whether the passages support it.
+- "supported": a passage states the claim or implies it directly. Copy the
+  sentence that does so into "evidence", exactly as written.
+- "unsupported": no passage does. Background knowledge does not count, and neither
+  does the claim being true. Judge only against the passages.
 
-    # Step 2: Verify each claim against context
-    verify_result = judge(f"""For each claim below, determine if it is supported by the context.
-A claim is "supported" if the context contains evidence that directly implies or states the claim.
-A claim is "unsupported" if the context does not contain sufficient evidence.
-
-Context:
-{context_block}
+Passages:
+{context}
 
 Claims:
-{json.dumps(claims)}
+{claims}
 
-Respond as JSON: {{"verdicts": [{{"claim": "...", "verdict": "supported"|"unsupported", "evidence": "quote or empty"}}]}}""")
+Return JSON with one entry per claim, in the same order:
+{{"verdicts": [{{"id": 1, "evidence": "<exact quote, or empty>", "verdict": "supported or unsupported"}}]}}"""
 
-    verdicts = verify_result["verdicts"]
-    supported = sum(1 for v in verdicts if v["verdict"] == "supported")
-    unsupported = [v for v in verdicts if v["verdict"] == "unsupported"]
 
+def _norm(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def verify_claims(claims: list[str], context: list[str]) -> list[dict]:
+    block = "\n---\n".join(context)
+    numbered = "\n".join(f"{i}. {c}" for i, c in enumerate(claims, start=1))
+    verdicts = judge(VERIFY_PROMPT.format(context=block, claims=numbered))["verdicts"]
+    if [v["id"] for v in verdicts] != list(range(1, len(claims) + 1)):
+        raise ValueError("judge skipped, duplicated, or reordered claims")
+    haystack = _norm(block)
+    for v in verdicts:
+        quote = _norm(v["evidence"])
+        if v["verdict"] == "supported" and (not quote or quote not in haystack):
+            v["verdict"] = "unsupported"  # no verbatim quote, no support
+            v["downgraded"] = True
+    return verdicts
+
+
+def faithfulness(answer: str, context: list[str]) -> dict:
+    claims = judge(DECOMPOSE_PROMPT.format(answer=answer))["claims"]
+    if not claims:
+        return {"score": None, "n_claims": 0, "unsupported": [], "downgraded": 0}
+    verdicts = verify_claims(claims, context)
+    unsupported = [claims[v["id"] - 1] for v in verdicts if v["verdict"] != "supported"]
     return {
-        "score": supported / len(verdicts) if verdicts else 1.0,
-        "total_claims": len(claims),
+        "score": 1 - len(unsupported) / len(claims),
+        "n_claims": len(claims),
         "unsupported": unsupported,
+        "downgraded": sum(1 for v in verdicts if v.get("downgraded")),
     }
 ```
 
-A faithfulness score below 0.8 means more than 20% of the answer contains unsupported claims. That's a regression signal.
+The quote check is strict on purpose. A faithful paraphrase gets downgraded, so the function counts downgrades separately. A high rate means the prompt needs firmer insistence on verbatim quotes, and it says little about the answers.
 
-## Metric 2: Answer Relevance
-
-Answer relevance measures whether the response actually addresses the question. A system might retrieve perfect context and still generate an answer that drifts off-topic.
+Fifth, number the items and validate the shape. A verdict list of the wrong length raises an error instead of producing a score, because a skipped claim would otherwise count as supported and quietly lift the metric. Gemini's [structured output](https://ai.google.dev/gemini-api/docs/structured-output) can constrain the response to a schema, which fixes shape but not verdicts. Sixth, show the judge only what the verdict depends on. Faithfulness sees claims and passages, never the question or a reference answer, since a judge that knows the right answer drifts toward grading correctness. Relevance and precision follow the same pattern:
 
 ```python
-def evaluate_answer_relevance(
-    question: str,
-    answer: str,
-) -> dict:
-    result = judge(f"""Evaluate whether the following answer is relevant to the question.
-Consider:
-- Does the answer address the core intent of the question?
-- Is the answer complete, or does it miss key aspects?
-- Does the answer contain unnecessary information that dilutes the response?
+RELEVANCE_PROMPT = """Rate how completely the answer addresses the question. Use exactly one level:
+- 1.0: addresses every part of the question directly.
+- 0.5: addresses part of it, or addresses it only indirectly.
+- 0.0: does not address it, or declines to answer.
+Do not reward length, and do not judge whether the answer is correct.
 
-Question: {question}
-Answer: {answer}
+Question:
+{question}
 
-Respond as JSON:
-{{
-  "score": <float 0-1, where 1 = perfectly relevant>,
-  "reasoning": "<brief explanation>",
-  "missing_aspects": ["<any aspects of the question not addressed>"]
-}}""")
+Answer:
+{answer}
+
+Return JSON: {{"score": <0.0, 0.5 or 1.0>, "unanswered_parts": ["..."]}}"""
+
+PRECISION_PROMPT = """For each numbered passage, decide whether it contains information needed
+to answer the question. A passage that only mentions the topic is not relevant.
+
+Question:
+{question}
+
+Passages, in retrieval order:
+{passages}
+
+Return JSON with one boolean per passage, in order: {{"relevant": [true, false]}}"""
+
+
+def answer_relevance(question: str, answer: str) -> dict:
+    result = judge(RELEVANCE_PROMPT.format(question=question, answer=answer))
+    if result["score"] not in (0.0, 0.5, 1.0):
+        raise ValueError(f"score outside the rubric: {result['score']}")
     return result
+
+
+def context_precision(question: str, chunks: list[str]) -> dict:
+    numbered = "\n".join(f"{i}. {c}" for i, c in enumerate(chunks, start=1))
+    flags = judge(PRECISION_PROMPT.format(question=question, passages=numbered))["relevant"]
+    if len(flags) != len(chunks):
+        raise ValueError("judge returned the wrong number of flags")
+    return {"score": average_precision(flags), "relevant": sum(flags)}
 ```
 
-## Metric 3: Context Precision
+## How do you calibrate an LLM judge against human labels?
 
-Context precision measures whether the retrieved chunks that are actually relevant are ranked higher than irrelevant ones. If your top-5 retrieval returns 3 relevant chunks at positions 3, 4, 5 and 2 irrelevant chunks at positions 1, 2 — your precision is technically okay but your ranking is broken.
+Calibration asks how often the judge agrees with people on items whose verdicts are known. Pull 60 to 120 items per metric from real traffic, stratified so failures are well represented, since a random sample of a mostly good pipeline holds few unsupported claims. Have two people label them independently, blind to the judge, and resolve conflicts. Their agreement is the ceiling: if humans disagree, the metric's definition is ambiguous, and no prompt change repairs that. Iterate on one half of the set and lock the other half away for measuring the result.
+
+Table 1 shows claim-level faithfulness verdicts. The counts are synthetic, invented to demonstrate the arithmetic.
+
+| Illustrative, synthetic | Judge: supported | Judge: unsupported | Total |
+|---|---|---|---|
+| Human: supported | 78 | 6 | 84 |
+| Human: unsupported | 14 | 22 | 36 |
+| Total | 92 | 28 | 120 |
+
+Raw agreement is (78 + 22) / 120 = 83.3%, which sounds acceptable. Chance-corrected agreement is less flattering. The judge says "supported" for 92 of 120 claims (76.7%) and humans for 84 (70.0%), so raters guessing at those rates would agree 60.7% of the time. Cohen's kappa measures agreement beyond that baseline as a fraction of the room above it: (0.833 − 0.607) / (1 − 0.607) = 0.576.
 
 ```python
-def evaluate_context_precision(
-    question: str,
-    context_chunks: list[str],
-) -> dict:
-    result = judge(f"""For each context chunk below, determine if it is relevant to answering the question.
-A chunk is "relevant" if it contains information needed to answer the question.
+import random
+from collections.abc import Callable
+from typing import NamedTuple
 
-Question: {question}
+Pair = tuple[bool, bool]  # (human says supported, judge says supported)
 
-Chunks (in retrieval rank order):
-{json.dumps([{"rank": i+1, "text": c} for i, c in enumerate(context_chunks)])}
 
-Respond as JSON: {{"judgments": [{{"rank": 1, "relevant": true/false}}, ...]}}""")
+class Interval(NamedTuple):
+    low: float
+    high: float
 
-    judgments = result["judgments"]
-    if not judgments:
-        return {"score": 0.0, "precision_at_k": {}}
 
-    # Average precision: reward relevant chunks appearing earlier
-    relevant_count = 0
-    precision_sum = 0.0
-    for j in judgments:
-        if j["relevant"]:
-            relevant_count += 1
-            precision_sum += relevant_count / j["rank"]
+def kappa(pairs: list[Pair]) -> float:
+    n = len(pairs)
+    a = sum(h and j for h, j in pairs)      # both supported
+    b = sum(h and not j for h, j in pairs)  # human supported, judge unsupported
+    c = sum(j and not h for h, j in pairs)  # human unsupported, judge supported
+    d = n - a - b - c                       # both unsupported
+    observed = (a + d) / n
+    expected = ((a + b) * (a + c) + (c + d) * (b + d)) / n**2
+    return (observed - expected) / (1 - expected)
 
-    avg_precision = precision_sum / relevant_count if relevant_count > 0 else 0.0
 
-    return {
-        "score": avg_precision,
-        "relevant_chunks": relevant_count,
-        "total_chunks": len(judgments),
-    }
+def bootstrap_ci(
+    items: list, stat: Callable[[list], float], n_boot: int = 10_000, seed: int = 0
+) -> Interval:
+    """95% percentile interval for stat(items), resampling items with replacement."""
+    rng = random.Random(seed)
+    draws = sorted(stat(rng.choices(items, k=len(items))) for _ in range(n_boot))
+    return Interval(draws[int(0.025 * n_boot)], draws[int(0.975 * n_boot) - 1])
+
+
+pairs = [(True, True)] * 78 + [(True, False)] * 6 + [(False, True)] * 14 + [(False, False)] * 22
+print(round(kappa(pairs), 3))
+print(bootstrap_ci(pairs, kappa))
 ```
 
-## Metric 4: Context Recall
+The code prints 0.576, and a bootstrap interval from 10,000 resamples of the 120 items runs from 0.40 to 0.73. A sample this small cannot separate a middling judge from a good one.
 
-Context recall measures whether the retriever found all the information needed to answer correctly. This requires a reference answer (ground truth).
+The direction of the error matters more than its size. Humans marked 36 claims unsupported; the judge caught 22 and passed 14, a false-pass rate of 38.9%, while wrongly flagging only 6 of 84 supported claims (7.1%). That asymmetry is leniency in numeric form, and it inflates the headline: pooled over these 120 claims, the judge reports a faithfulness of 0.767 where humans report 0.700.
+
+### Which biases should be probed?
+
+The MT-Bench paper by [Zheng et al.](https://arxiv.org/abs/2306.05685) found a strong judge agreeing with human preferences about as often as humans agreed with each other on chatbot comparisons, and it documented position, verbosity, and self-enhancement bias. That result concerns pairwise chat preferences and guarantees nothing for claim-level verdicts on a particular corpus, so calibration has to be local. Each bias has a cheap probe.
+
+Position bias appears in pairwise comparisons such as pipeline A's answer against pipeline B's: judge every pair in both orders and count verdict flips. Verbosity bias lets longer answers win regardless of quality: pair answers that humans rate equally correct, one about twice as long. Self-preference favors text like the judge's own. This series generates with Gemini Flash and judges with Gemini Pro, so the setup carries the exposure: pair equal-quality answers where one comes from the judge's own model family.
+
+| Illustrative, synthetic | Items | Result | Neutral rate | Exact two-sided p |
+|---|---|---|---|---|
+| Position (each pair judged in both orders) | 60 pairs | 23 verdicts flip with order; 17 of the 23 favor the first slot (73.9%) | 50% | 0.035 |
+| Verbosity (equally correct, one 2x longer) | 50 pairs | Longer answer wins 34 (68%) | 50% | 0.015 |
+| Self-preference (equal quality, one from the judge's family) | 40 pairs | Own-family answer wins 27 (67.5%) | 50% | 0.039 |
+
+A neutral judge splits each outcome 50/50 in Table 2, and the p-values come from an exact two-sided binomial test against that rate. Three probes at the 5% level carry a 14% chance of at least one false alarm (1 − 0.95³ = 0.143), so a Bonferroni threshold of 0.05 / 3 = 0.017 is fairer, and only the verbosity result clears it. At these sizes a probe is a smoke alarm: silence does not prove the judge is clean.
+
+Leniency on partial answers, a fourth bias, shows up in Table 1 as the false-pass rate. Mitigations follow the probes: swap the order and accept only consistent verdicts, state length neutrality in the prompt, and judge with a different model family or spot-check a sample with one.
+
+## What should happen when the judge and the humans disagree?
+
+Disagreements are the most informative rows in the dataset. Log each with the item, the human label, the judge's verdict and evidence, and a cause. Most fall into four buckets.
+
+1. The human label is wrong, or the item admits two readings. Re-adjudicate. Where two readings exist, sharpen the rubric, which beats any prompt edit.
+2. The judge fails in a pattern: crediting a paraphrase that changes a number, accepting background knowledge as support, calling a chunk relevant because it names the topic. Patterns are fixable. Add the rule and counterexamples from the dev half, then re-measure on the held-out half, never on the items the examples came from.
+3. The judge fails without a pattern. That is noise. Quantify it with the test-retest run, then average several judge runs or send the category to people.
+4. The output is ambiguous and no reading is clearly right. Take it to the rubric discussion, not the score.
+
+The direction of the error decides the response. For a faithfulness gate, a false pass ships a hallucination and a false fail costs a rerun, so tune toward strictness, as the evidence check does on purpose. Where a false fail blocks good work, the same trade is wrong.
+
+Do not average a disagreement away. If the judge is unreliable on a category such as numeric claims or multi-hop inference, report it separately, route it to people, and print the share of human-reviewed items beside the score. Recalibrate whenever the judge model, prompt, or rubric changes, since a silent model upgrade shifts every historical score, and store the model id and a hash of the prompts with each run.
+
+## How do you turn judge scores into a decision?
+
+Report distributions as well as means: the per-case minimum, the share of cases below 1.0, and the count of claim-free answers. Compare versions on the same cases and analyze paired differences, since the spread between cases dwarfs the spread between versions, and a gain of 0.02 on 50 cases may be signal or the judge disagreeing with itself:
 
 ```python
-def evaluate_context_recall(
-    reference_answer: str,
-    context_chunks: list[str],
-) -> dict:
-    context_block = "\n---\n".join(context_chunks)
-
-    result = judge(f"""Decompose the reference answer into key statements, then check if each
-statement can be attributed to the retrieved context.
-
-Reference answer: {reference_answer}
-
-Retrieved context:
-{context_block}
-
-Respond as JSON:
-{{
-  "statements": [
-    {{"statement": "...", "attributable": true/false}}
-  ]
-}}""")
-
-    statements = result["statements"]
-    if not statements:
-        return {"score": 1.0, "statements": []}
-
-    attributable = sum(1 for s in statements if s["attributable"])
-    return {
-        "score": attributable / len(statements),
-        "attributable": attributable,
-        "total": len(statements),
-        "missing": [s for s in statements if not s["attributable"]],
-    }
+# baseline_scores and candidate_scores: per-case faithfulness, aligned by case
+diffs = [new - old for old, new in zip(baseline_scores, candidate_scores)]
+print(bootstrap_ci(diffs, lambda xs: sum(xs) / len(xs)))  # interval for the mean change
 ```
 
-## Building the evaluation harness
+A change is worth shipping when that interval clears zero, or a tolerance set in advance, and no category regresses. Fixed floors such as "faithfulness at least 0.85" mean something only after calibration shows what 0.85 corresponds to in human terms. Until then, gate on regression against the baseline run beyond the measured noise.
 
-Now wrap these metrics into a harness that runs over a test dataset:
+Cost is arithmetic. The functions above make 4 judge calls per case: two for faithfulness, one each for relevance and precision. A 100-case set is 400 calls, and context recall (two more per case in the companion package) raises that to 600. Multiply by tokens per call and the current price list (prices change, so none appear here).
 
-```python
-from dataclasses import dataclass
+## What does the companion rag-eval package do?
 
-@dataclass
-class EvalCase:
-    question: str
-    reference_answer: str  # ground truth
-    retrieved_context: list[str]
-    generated_answer: str
+The `rag-eval` package in this site's repository ([source on GitHub](https://github.com/ManuKothari/rag-eval)) implements the four metrics plus `evaluate_trajectory`, which scores retrieval traces from agents. It is version 0.1.0 (alpha) under Apache-2.0. `GeminiJudge` wraps the Gemini client, returns parsed JSON, and records tokens, latency, and estimated cost per call. `evaluate_pipeline(cases, judge)` runs every metric over `EvalCase` objects and averages them, and `EvalDataset` reads and writes JSONL.
 
-def evaluate_pipeline(cases: list[EvalCase]) -> dict:
-    results = {
-        "faithfulness": [],
-        "answer_relevance": [],
-        "context_precision": [],
-        "context_recall": [],
-    }
+The omissions matter as much as the features:
 
-    for case in cases:
-        results["faithfulness"].append(
-            evaluate_faithfulness(case.generated_answer, case.retrieved_context)["score"]
-        )
-        results["answer_relevance"].append(
-            evaluate_answer_relevance(case.question, case.generated_answer)["score"]
-        )
-        results["context_precision"].append(
-            evaluate_context_precision(case.question, case.retrieved_context)["score"]
-        )
-        results["context_recall"].append(
-            evaluate_context_recall(case.reference_answer, case.retrieved_context)["score"]
-        )
+- No human-agreement tooling: no kappa, no bias probes, no order-swapped comparison. An A/B comparison of two pipelines is listed as planned.
+- No temperature setting (the request asks only for JSON output), and a default judge of `gemini-2.5-flash`. Dollar estimates come from a price table hard-coded in the source and dated May 2025, so read them as rough.
+- The verifier returns a boolean per claim with no evidence quote, so this post's substring check is absent.
+- Faithfulness divides by the number of claims decomposed, so a claim the verifier silently omits counts as supported, the failure the shape validation above prevents.
+- Context recall averages only cases with a reference answer, and reports 0.0 when none have one.
 
-    return {
-        metric: {
-            "mean": sum(scores) / len(scores),
-            "min": min(scores),
-            "scores": scores,
-        }
-        for metric, scores in results.items()
-    }
-```
-
-## Creating the test dataset
-
-The evaluation harness needs a test dataset of (question, reference_answer) pairs. You don't need thousands — 50-100 high-quality examples that cover your query distribution are enough to catch regressions.
-
-Three approaches to building this dataset:
-
-**Manual curation (best quality, highest effort):** Have domain experts write question-answer pairs from your actual documents. Cover edge cases, multi-hop questions, and "unanswerable" queries.
-
-**Synthetic generation (good enough, fast):** Use Gemini to generate questions from your documents:
-
-```python
-def generate_eval_pairs(document: str, n: int = 5) -> list[dict]:
-    result = judge(f"""Generate {n} question-answer pairs from this document.
-Include a mix of:
-- Simple factual questions (1 chunk needed)
-- Complex questions requiring synthesis (2+ chunks)
-- Questions that test nuance or caveats
-
-Document:
-{document}
-
-Respond as JSON: {{"pairs": [{{"question": "...", "answer": "..."}}]}}""")
-    return result["pairs"]
-```
-
-**User feedback (production gold):** Log cases where users report bad answers, thumbs-down responses, or ask follow-up questions (indicating the first answer was insufficient). These become your most valuable eval cases.
-
-## Running evaluations in CI
-
-The real value of automated evaluation is catching regressions before deploy:
-
-```python
-import sys
-
-THRESHOLDS = {
-    "faithfulness": 0.85,
-    "answer_relevance": 0.80,
-    "context_precision": 0.70,
-    "context_recall": 0.75,
-}
-
-def ci_evaluation(cases: list[EvalCase]) -> bool:
-    results = evaluate_pipeline(cases)
-    passed = True
-
-    for metric, threshold in THRESHOLDS.items():
-        mean_score = results[metric]["mean"]
-        status = "PASS" if mean_score >= threshold else "FAIL"
-        print(f"  {metric}: {mean_score:.3f} (threshold: {threshold}) [{status}]")
-        if mean_score < threshold:
-            passed = False
-
-    return passed
-
-if __name__ == "__main__":
-    cases = load_eval_dataset("eval_cases.json")
-    if not ci_evaluation(cases):
-        sys.exit(1)
-```
-
-Run this in your CI pipeline whenever you change the embedding model, chunking strategy, prompt template, or retrieval parameters. A failing metric tells you exactly which component regressed.
-
-## Cost and latency
-
-LLM-as-judge evaluation isn't free. Each eval case requires 4 Gemini 2.5 Pro calls (one per metric). For a 100-case dataset, that's 400 API calls.
-
-**Cost at current pricing:** ~$0.003 per eval call × 400 = ~$1.20 per full evaluation run. Cheap enough to run in CI on every PR that touches the RAG pipeline.
-
-**Latency:** ~2-3 seconds per eval call, ~5 minutes for 100 cases sequentially. Parallelize with `asyncio.gather` to bring it under 30 seconds.
-
-**When to use Pro vs Flash as judge:** Pro for faithfulness and context recall (requires careful reasoning about claim support). Flash is acceptable for answer relevance and context precision (simpler judgments). This hybrid approach cuts costs by 40% with minimal quality loss.
-
-## Correlation with human judgment
-
-In our experiments, Gemini 2.5 Pro as a judge achieves 0.85+ Spearman correlation with human evaluators on faithfulness judgments and 0.80+ on relevance. The main failure mode: the judge is slightly more lenient than humans on partial answers (scores 0.7 where humans would score 0.5). Calibrate your thresholds accordingly.
-
-## Conclusion
-
-RAG evaluation isn't optional — it's the only way to know your system works and keeps working. The four RAGAS metrics (faithfulness, relevance, precision, recall) cover both retrieval and generation failures. Gemini 2.5 Pro as a judge makes this automated and reproducible at ~$1 per evaluation run.
-
-Start with 50 manually-curated eval cases. Add synthetic ones for coverage. Run evaluations in CI. Set thresholds that match your quality bar. When a metric drops, you'll know exactly which component broke.
-
-**Further reading:**
-- [RAGAS documentation](https://docs.ragas.io/)
-- [Vertex AI Gen AI Evaluation](https://cloud.google.com/vertex-ai/docs/generative-ai/evaluation)
-- [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output)
+Treat it as a harness that runs the judge and records cost, with calibration left to the user. Its trajectory scores are judge ratings of the same kind and need the same treatment, which [Evaluating Agent Trajectories](/blog/evaluating-agent-trajectories) takes up for agents in [Agentic Workflows in Practice](/series/agentic-workflows). More on measurement collects under the [evaluation topic hub](/blog/tags/evaluation), and on retrieval under [RAG](/blog/tags/rag).

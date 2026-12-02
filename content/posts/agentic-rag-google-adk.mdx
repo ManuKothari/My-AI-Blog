@@ -1,258 +1,326 @@
 ---
-title: "Building Agentic RAG with Google's Agent Development Kit"
-description: "A practical guide to building multi-step retrieval agents using Google ADK, Gemini 2.5 Flash, and tool-based orchestration — moving beyond single-shot RAG into systems that reason about what to retrieve."
-date: "2026-05-18"
-tags: ["RAG", "Agents", "Gemini", "Google ADK", "Tutorial"]
+title: "Agentic RAG with Google ADK: A Working Agent, File by File"
+description: "Build agentic RAG with Google ADK and Gemini 2.5 Flash: a self-limiting search tool, an annotated trace, a stop rule, and when a fixed pipeline wins."
+date: "2026-05-26"
+updated: "2026-12-02"
+tags: ["RAG", "Agents", "Gemini", "Google ADK", "Tutorial", "Retrieval"]
 slug: "agentic-rag-google-adk"
 series: "Production RAG"
 seriesOrder: 3
 ---
 
-Single-shot RAG works until it doesn't. You embed a question, retrieve the top-k chunks, stuff them into a prompt, and generate an answer. For straightforward factual lookups — "what's our refund policy?" — this is fine. But ask a question that requires synthesis across multiple documents, or one where the first retrieval misses the mark, and the architecture falls apart silently. The answer looks confident. It's just wrong.
+Agentic RAG with Google ADK takes under 200 lines of Python: one search tool that enforces its own budget, an instruction that teaches a Gemini model to split a question into lookups, and a loop that ADK runs until the model answers in plain text. It pays for itself on questions that need several distinct facts, such as a comparison across API versions. It loses to a fixed retrieve-then-generate pipeline on single-fact lookups, where it spends four model calls to do the work of one. The sensible default is the fixed pipeline, with the agent as an escalation path.
 
-Agentic RAG fixes this by giving the LLM control over retrieval. Instead of one blind fetch, an agent decides *what* to retrieve, *evaluates* whether the results are sufficient, and *iterates* until it has enough context to answer well. The model becomes the orchestrator, not just the generator.
+This is part three of [Production RAG](/series/production-rag). The index comes from the [multimodal RAG post](/blog/multimodal-rag-gemini) (embeddings, normalization, brute-force search), and the failure modes the agent compensates for are catalogued in [Beyond Naive RAG](/blog/advanced-rag-patterns-production). Part four, [judging the judge](/blog/evaluating-rag-gemini-judge), covers how to score the result. The walkthrough starts at the end, with the finished agent doing its job, and then builds it up one file at a time.
 
-This post walks through building an agentic RAG system using Google's Agent Development Kit (ADK), released at Google I/O 2025. We'll use Gemini 2.5 Flash for reasoning, function calling for tool orchestration, and a vector store for retrieval. The result is a system that handles multi-hop questions, decomposes complex queries, and knows when to say "I don't have enough information."
+## What the finished agent does with one question
 
-## Why single-shot RAG breaks
-
-Consider this question over a technical documentation corpus: *"Compare the authentication mechanisms in v2 and v3 of the API, focusing on what changed for OAuth clients."*
-
-Single-shot RAG embeds this query, retrieves chunks that mention authentication, and hopes the top-k results contain both v2 and v3 information plus OAuth-specific details. In practice, the retriever returns chunks mostly about v3 (because it's more recent and better-represented in the corpus), gives a partial answer about v2, and the user gets a plausible but incomplete comparison.
-
-An agentic approach decomposes this into sub-retrievals: (1) find v2 authentication docs, (2) find v3 authentication docs, (3) find OAuth-specific migration notes. Each retrieval is targeted. The agent evaluates each result set for relevance before proceeding.
-
-## Architecture
+The corpus is a documentation set for a fictional API. The question needs facts from three places: how v2 authenticated, how v3 authenticates, and what moved in between.
 
 ```text
-┌─────────────────────────────────────────────────────┐
-│  ADK Agent (Gemini 2.5 Flash)                       │
-│                                                     │
-│  ┌──────────┐  ┌──────────────┐  ┌──────────────┐  │
-│  │ retrieve │  │ evaluate_ctx │  │ synthesize   │  │
-│  │ _chunks  │  │              │  │              │  │
-│  └──────────┘  └──────────────┘  └──────────────┘  │
-│        │               │                │           │
-│        ▼               ▼                ▼           │
-│  Vector Store    Self-Reflection    Final Answer    │
-└─────────────────────────────────────────────────────┘
+question  Compare the authentication mechanisms in v2 and v3 of the API,
+          focusing on what changed for OAuth clients.
+
+call      search_docs({'query': 'v2 API authentication methods'})
+result    status=ok new=5 already_seen=0 left=3
+call      search_docs({'query': 'v3 API authentication OAuth 2.0 flows'})
+result    status=ok new=5 already_seen=0 left=2
+call      search_docs({'query': 'migrating OAuth clients from v2 to v3, breaking changes'})
+result    status=ok new=4 already_seen=1 left=1
+
+answer    A comparison with a source path after every claim. Final sentence:
+          "The retrieved passages do not say whether v2 refresh tokens stay
+          valid during the migration window."
 ```
 
-The agent has three tools:
-1. **`retrieve_chunks`** — queries the vector store with a specific search string
-2. **`evaluate_context`** — the agent judges whether retrieved chunks answer the question
-3. **`synthesize`** — generates the final answer from accumulated context
+This trace is illustrative: hand-written in the format the `run.py` file below prints, not a recorded run, against an invented corpus. It shows the behavior the code is built to produce, and four details in it are deliberate.
 
-The key insight: the agent calls `retrieve_chunks` multiple times with *different* queries based on what it's learned so far. Each call is a targeted retrieval, not a blind keyword match.
+The agent never searches with the user's question. It splits the comparison into one lookup per side plus a lookup for the delta, which is the move a single embedding of the whole question cannot make: the vector for "compare v2 and v3 auth for OAuth clients" tends to land nearest whichever version has more text about OAuth, and the other side goes missing without any error.
 
-## Setting up ADK
+The third search overlaps the second by one passage. The tool withholds the duplicate and reports `already_seen=1`, which costs fewer tokens and tells the model that part of its query was redundant.
 
-Install the Agent Development Kit:
+Nothing in the trace says "done". The loop ends because the model produces text instead of another function call. There is no `finish` tool and no sufficiency score to threshold.
 
-```bash
-pip install google-adk google-genai
+The final sentence reports a gap. The instruction forbids filling it from memory, which separates a usable answer from a confident guess.
+
+The cost is four model calls and three embedding calls, against one of each for a fixed pipeline. Gemini may also request independent searches in the same turn (parallel function calling), which would shorten the loop. The budget counts searches, not turns.
+
+## Project layout and a note on ADK versions
+
+```text
+docs_agent/
+  __init__.py   # from . import agent
+  corpus.py     # embeddings and brute-force search, no ADK
+  tools.py      # search_docs, the only tool
+  agent.py      # instruction and root_agent
+run.py          # runner and trace printing
 ```
 
-ADK agents are Python classes with a model, instructions, and tools. Here's the skeleton:
+The ADK names used here (`Agent`, `ToolContext`, `Runner.run_async`, `RunConfig`) follow the 1.x Python API as documented. ADK was not available in the environment where this post was written, so the retrieval and tool logic below was executed against stubs, while the ADK wiring was only syntax-checked. Pin a version, and when a name fails to import, trust the installed package over this page.
+
+## corpus.py: retrieval without an agent in it
+
+The index is two files: `vectors.npy`, one L2-normalized row per chunk, and `chunks.jsonl`, one JSON object per chunk. Building them is the ingestion half of the multimodal post, swapping images for text chunks and `RETRIEVAL_DOCUMENT` for the document side.
 
 ```python
-from google.adk import Agent, tool
+import json
+from pathlib import Path
+
+import numpy as np
 from google import genai
 
-client = genai.Client()
 EMBED_MODEL = "gemini-embedding-2-preview"
-GEN_MODEL = "gemini-2.5-flash"
-```
+KB_DIR = Path("kb")
 
-## Building the retrieval tool
+client = genai.Client()  # reads GEMINI_API_KEY from the environment
 
-The retrieval tool wraps your vector store. For this example we'll use a NumPy index (same pattern as the multimodal RAG article), but this works identically with pgvector, Pinecone, or Vertex AI RAG Engine.
+# Row i of VECTORS is the embedding of CHUNKS[i]; rows are L2-normalized.
+VECTORS: np.ndarray = np.load(KB_DIR / "vectors.npy")
+CHUNKS: list[dict] = [
+    json.loads(line)
+    for line in (KB_DIR / "chunks.jsonl").read_text(encoding="utf-8").splitlines()
+]  # {"id": "v3-auth-04", "source": "docs/v3/auth.md", "text": "..."}
 
-```python
-import numpy as np
 
-# Pre-built index: {"texts": [...], "vectors": np.array, "metadata": [...]}
-INDEX = load_index("knowledge_base.pkl")
-
-@tool
-def retrieve_chunks(query: str, top_k: int = 5) -> list[dict]:
-    """Retrieve relevant text chunks from the knowledge base.
-
-    Args:
-        query: A specific search query targeting the information needed.
-        top_k: Number of chunks to retrieve.
-
-    Returns:
-        List of chunks with text and metadata.
-    """
+def search(query: str, k: int = 5) -> list[dict]:
+    """Return the k chunks nearest to *query*, best first, each with its score."""
     result = client.models.embed_content(
         model=EMBED_MODEL,
-        contents=f"search_query: {query}",
+        contents=query,
+        config={"task_type": "RETRIEVAL_QUERY"},
     )
-    q_vec = np.array(result.embeddings[0].values, dtype=np.float32)
-
-    scores = INDEX["vectors"] @ q_vec
-    top_idx = np.argpartition(-scores, top_k)[:top_k]
-    top_idx = top_idx[np.argsort(-scores[top_idx])]
-
-    return [
-        {
-            "text": INDEX["texts"][i],
-            "score": float(scores[i]),
-            "source": INDEX["metadata"][i].get("source", "unknown"),
-        }
-        for i in top_idx
-    ]
+    q = np.asarray(result.embeddings[0].values, dtype=np.float32)
+    scores = VECTORS @ q
+    k = min(k, len(scores))
+    top = np.argpartition(-scores, k - 1)[:k]
+    top = top[np.argsort(-scores[top])]
+    return [{**CHUNKS[i], "score": float(scores[i])} for i in top]
 ```
 
-The docstring matters — ADK uses it to tell the model what the tool does and how to call it. Be specific about what `query` should contain.
+`search` is an ordinary function with no ADK import, and that is the point. The same function can back a fixed pipeline, a unit test, and the agent, so a comparison between the two architectures varies the control flow and nothing else. Clamping `k` to the corpus size and passing `k - 1` to `argpartition` avoids the out-of-range error that a tiny test corpus triggers. Brute force is fine into the tens of thousands of chunks; the multimodal post covers when to graduate to FAISS or pgvector.
 
-## The evaluation tool
-
-This is where agentic RAG diverges from naive RAG. The agent evaluates whether its retrieved context is sufficient *before* generating an answer:
+## tools.py: one tool that polices its own budget
 
 ```python
-@tool
-def evaluate_context(
-    question: str,
-    retrieved_context: list[str],
-) -> dict:
-    """Evaluate whether the retrieved context is sufficient to answer the question.
+from google.adk.tools.tool_context import ToolContext
+
+from .corpus import search
+
+MAX_SEARCHES = 4
+
+
+def search_docs(query: str, tool_context: ToolContext) -> dict:
+    """Search the product documentation and return the best-matching passages.
+
+    Use one call per distinct piece of information, with a short, specific
+    query such as "v3 OAuth refresh token lifetime". Never pass the user's
+    whole question. Passages returned by earlier calls are not repeated, and
+    the number of searches per question is limited.
 
     Args:
-        question: The original user question.
-        retrieved_context: List of retrieved text chunks.
+        query: What to look up, phrased as a specific search query.
 
     Returns:
-        Assessment with 'sufficient' boolean and 'missing' description.
+        A dict with "status", "searches_left", "already_seen" (how many hits
+        were passages returned earlier) and "passages" (each with id, source
+        and text). If status is "budget_exhausted", no search was run.
     """
-    context_block = "\n---\n".join(retrieved_context)
-    response = client.models.generate_content(
-        model=GEN_MODEL,
-        contents=f"""Evaluate whether the following context is sufficient to
-fully answer the question. Be strict — if key aspects are missing, say so.
+    state = tool_context.state
+    used: int = state.get("searches_used", 0)
+    if used >= MAX_SEARCHES:
+        return {
+            "status": "budget_exhausted",
+            "message": (
+                "No searches left. Answer from the passages already retrieved "
+                "and state clearly what they do not cover."
+            ),
+        }
+    state["searches_used"] = used + 1
 
-Question: {question}
+    seen: list[str] = list(state.get("seen_ids", []))
+    fresh: list[dict] = []
+    repeats = 0
+    for hit in search(query):
+        if hit["id"] in seen:
+            repeats += 1
+            continue
+        seen.append(hit["id"])
+        fresh.append({"id": hit["id"], "source": hit["source"], "text": hit["text"]})
+    state["seen_ids"] = seen
 
-Context:
-{context_block}
-
-Respond in JSON:
-{{"sufficient": true/false, "missing": "description of what's missing or empty string"}}""",
-        config={"response_mime_type": "application/json"},
-    )
-    import json
-    return json.loads(response.text)
+    return {
+        "status": "ok",
+        "searches_left": MAX_SEARCHES - used - 1,
+        "already_seen": repeats,
+        "passages": fresh,
+    }
 ```
 
-## Assembling the agent
+Several choices in this file carry the design.
 
-Now we wire it together as an ADK agent. The instruction prompt tells the model *how* to use its tools in a multi-step retrieval strategy:
+The docstring is the tool's interface. ADK builds the function declaration the model sees from the name, the type hints, and the docstring, and leaves `tool_context` out of the schema. The line "never pass the user's whole question" does more for retrieval quality than any amount of tuning in the instruction, because the model reads it at the moment it writes the arguments. The signature has no default values, which keeps the declaration minimal.
+
+One tool is enough, and every extra tool is another decision per step. A common variant adds an `evaluate_context` tool that asks a second model call whether the passages suffice, and it has two costs. The model must copy every retrieved chunk back out as an argument, which burns output tokens and invites silent truncation. And the grader is the same model reading the same text, so it inherits the blind spots of the agent it is auditing. The model that just read the passages already knows whether they answer the question, and the instruction makes it decide explicitly after each result. A separate grader earns its place only when it is a different, stricter model, or when a logged sufficiency verdict is itself a requirement.
+
+The budget lives in code, not in the prompt. An instruction saying "at most four searches" is a request. The counter in `tool_context.state` is a rule: the fifth call returns `budget_exhausted` with an instruction to answer, and no search runs. The model sees the refusal as an ordinary tool result and responds to it, which is more reliable than hoping it counted correctly.
+
+Deduplication turns the characteristic loop failure into a visible signal. Agentic retrieval fails by repetition: the same irrelevant chunks returned for slightly reworded queries. Withholding seen passages and reporting `already_seen` puts the repetition in the transcript, where the model can react to it. The state writes assign new values (`state["seen_ids"] = seen`) instead of mutating a list in place, because ADK records state changes on assignment.
+
+Scores stay hidden from the model. Cosine scores are not comparable across queries, so the number invites false precision. The model gets the text and the source path, and ranking carries the signal.
+
+Two limits apply. The counters are per session, so `run.py` creates a fresh session for each question; a multi-turn chat would need the counters reset at the start of each turn. And the tool is synchronous, so each search blocks the event loop during the embedding call. That is fine for a script. A server should use an `async def` tool and move the NumPy work off the loop.
+
+## agent.py: the instruction and the model settings
 
 ```python
-rag_agent = Agent(
-    name="rag_researcher",
-    model=GEN_MODEL,
-    instruction="""You are a research agent that answers questions using a knowledge base.
+from google.adk.agents import Agent
+from google.genai import types
 
-Your workflow:
-1. Analyze the question. If it's complex, decompose it into 2-3 specific sub-questions.
-2. For each sub-question, call retrieve_chunks with a targeted query.
-3. After retrieval, call evaluate_context to check if you have enough information.
-4. If context is insufficient, retrieve again with a refined query based on what's missing.
-5. Once you have sufficient context, synthesize a comprehensive answer.
+from .tools import search_docs
 
-Rules:
-- Never answer from memory alone. Always retrieve first.
-- Use specific, targeted queries — not the raw user question verbatim.
-- Maximum 4 retrieval rounds. If still insufficient, answer with what you have and note gaps.
-- Cite sources when possible.""",
-    tools=[retrieve_chunks, evaluate_context],
+INSTRUCTION = """\
+You answer questions about the product documentation. Your only source is the \
+search_docs tool.
+
+How to work:
+- List the distinct facts the question needs. A comparison needs one search per \
+side, and a question about changes between versions needs a search for the \
+change itself.
+- Search for one fact at a time with a short, specific query. Never paste the \
+user's question as the query.
+- After each result, check whether the passages state what you need. If one \
+fact is still missing, search for that fact with different wording, not a \
+rephrase of the previous query.
+- Stop searching when every needed fact is covered or search_docs reports that \
+the budget is exhausted.
+
+How to answer:
+- Use only what the passages say, and cite the source path after each claim.
+- If the passages do not cover something the question asks for, say so \
+explicitly. Never fill the gap from memory.
+"""
+
+root_agent = Agent(
+    name="docs_researcher",
+    model="gemini-2.5-flash",
+    description="Answers questions about the product docs with cited passages.",
+    instruction=INSTRUCTION,
+    tools=[search_docs],
+    generate_content_config=types.GenerateContentConfig(temperature=0.0),
 )
 ```
 
-## Running the agent
+The instruction describes a procedure and states what the agent may decide. It chooses the query text, the number of searches up to the budget, and the moment to stop. It does not choose the index, the number of passages per search, or the budget. Whether it answers from memory is a request the prompt makes and no code enforces, which is why the faithfulness metric in part four exists: it detects exactly this violation.
 
-ADK provides a `Runner` that manages the agent's execution loop:
+Three smaller points. ADK treats `{name}` inside an instruction as a placeholder filled from session state, so literal braces (a JSON example, say) break the prompt; this one is brace-free on purpose. Temperature 0 cuts run-to-run variation in the trace without eliminating it. And Flash is the right default for a loop that makes several calls per question; Pro earns its price only if evaluation shows Flash splitting questions badly.
+
+The variable name `root_agent` and the `__init__.py` import are the convention ADK's command-line runner and dev UI use to find the agent. Check the current ADK docs for the exact discovery rules.
+
+### How does the loop stop?
+
+Three mechanisms stack. In the normal case the model stops by answering without a function call. When it keeps searching, the budget in `search_docs` ends the loop from the tool side. The last layer is a cap on model calls in `run.py`, for the day the first two both fail.
+
+## run.py: running the loop and printing the trace
 
 ```python
-from google.adk import Runner, InMemorySessionService
+import asyncio
 
-session_service = InMemorySessionService()
-runner = Runner(agent=rag_agent, session_service=session_service)
+from google.adk.agents.run_config import RunConfig
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.genai import types
+
+from docs_agent.agent import root_agent
+
+APP_NAME = "docs_researcher"
+USER_ID = "local"
+
 
 async def ask(question: str) -> str:
-    session = await session_service.create_session(agent_name="rag_researcher")
-    response = await runner.run(
+    sessions = InMemorySessionService()
+    runner = Runner(agent=root_agent, app_name=APP_NAME, session_service=sessions)
+    # One fresh session per question keeps the search budget per question.
+    session = await sessions.create_session(app_name=APP_NAME, user_id=USER_ID)
+
+    message = types.Content(role="user", parts=[types.Part(text=question)])
+    answer = ""
+    async for event in runner.run_async(
+        user_id=USER_ID,
         session_id=session.id,
-        user_message=question,
+        new_message=message,
+        run_config=RunConfig(max_llm_calls=8),
+    ):
+        for call in event.get_function_calls():
+            print(f"call    {call.name}({dict(call.args or {})})")
+        for result in event.get_function_responses():
+            body = result.response or {}
+            print(
+                f"result  status={body.get('status')} "
+                f"new={len(body.get('passages', []))} "
+                f"already_seen={body.get('already_seen', 0)} "
+                f"left={body.get('searches_left')}"
+            )
+        if event.is_final_response() and event.content and event.content.parts:
+            answer = "".join(part.text or "" for part in event.content.parts)
+    return answer
+
+
+if __name__ == "__main__":
+    question = (
+        "Compare the authentication mechanisms in v2 and v3 of the API, "
+        "focusing on what changed for OAuth clients."
     )
-    return response.text
+    print(asyncio.run(ask(question)))
 ```
 
-The runner handles the tool-call loop automatically. The agent calls tools, receives results, reasons about next steps, and continues until it generates a final text response.
+`run_async` yields one event per model response or tool result; the final response is the event for which `is_final_response()` is true. Printing calls and results from the event stream is the cheapest observability available, and the same stream can be written to a log to build the trajectory dataset discussed in [Evaluating Agent Trajectories](/blog/evaluating-agent-trajectories).
 
-## What happens at runtime
+The cap of eight model calls follows from the budget. Four searches take four model turns, a fifth attempt that hits `budget_exhausted` takes a fifth, and the final answer a sixth, so eight leaves two spare for retries or a slow decision. If the installed ADK version does not expose `RunConfig(max_llm_calls=...)`, drop the argument and rely on the tool budget; the other two mechanisms still hold.
 
-For our comparison question about API v2 vs v3 authentication, the agent's execution trace looks like:
+## Adding web search without breaking the agent
 
-```text
-Step 1: Decompose → "v2 API authentication mechanism", "v3 API authentication mechanism", "OAuth client migration v2 to v3"
-Step 2: retrieve_chunks("v2 API authentication mechanism") → 5 chunks about basic auth, token format
-Step 3: retrieve_chunks("v3 API authentication mechanism") → 5 chunks about OAuth2, PKCE flow
-Step 4: retrieve_chunks("OAuth client migration v2 to v3") → 5 chunks about breaking changes
-Step 5: evaluate_context(question, all_15_chunks) → {"sufficient": true, "missing": ""}
-Step 6: Generate comprehensive comparison citing all sources
-```
-
-Total: 3 retrieval calls, 1 evaluation, 1 generation. The naive approach would have done 1 retrieval and hoped for the best.
-
-## Adding Grounding with Google Search
-
-For questions where your knowledge base might be stale or incomplete, ADK supports grounding with Google Search as a built-in tool:
+For questions the knowledge base cannot answer ("what's new in v4?" when the docs stop at v3), the agent needs a second source. ADK ships `google_search` as a built-in tool. ADK's documentation has restricted built-in tools from sharing an agent with ordinary function tools, and the documented route around that is a small search-only agent wrapped as a tool:
 
 ```python
+from google.adk.agents import Agent
 from google.adk.tools import google_search
+from google.adk.tools.agent_tool import AgentTool
 
-grounded_agent = Agent(
-    name="grounded_researcher",
-    model=GEN_MODEL,
-    instruction="...",
-    tools=[retrieve_chunks, evaluate_context, google_search],
+web_agent = Agent(
+    name="web_search",
+    model="gemini-2.5-flash",
+    description="Searches the public web and reports findings with sources.",
+    instruction="Use Google Search to answer the request. Report each finding with its source.",
+    tools=[google_search],
 )
+
+# In agent.py, replace the tools argument of root_agent with:
+#   tools=[search_docs, AgentTool(agent=web_agent)]
 ```
 
-The agent can now choose between your private knowledge base and the open web. For a question like "what's new in v4?" — which your docs don't cover yet — the agent falls back to web search and returns results with citations.
+Whether the restriction still applies depends on the ADK and model versions, so check the current documentation before relying on either form. The policy question matters more than the plumbing. A public-web tool sends query text to an outside service, and its results are unvetted text entering an agent that has tools. Instruct the agent to prefer the docs and to label any claim that came from the web, and read the controls in [Guardrails and Safe Autonomy for Agents](/blog/guardrails-and-safe-autonomy-for-agents) before pointing this at anything sensitive. The corrective-RAG fallback in [Beyond Naive RAG](/blog/advanced-rag-patterns-production) is this same idea as a fixed pipeline stage.
 
-## Production considerations
+## Agentic RAG vs. a fixed pipeline: when does each win?
 
-**Cost control.** Each agent step is a full LLM call. A 4-step retrieval workflow costs 4x a single-shot RAG call. Mitigations: use Gemini 2.5 Flash (not Pro) for the agent loop, set `max_steps` in the runner, and cache embeddings aggressively.
+The decision follows from the shape of the query.
 
-**Latency.** Sequential tool calls add round-trip time. For real-time chat, consider a two-tier approach: fast single-shot RAG for simple queries, escalate to agentic RAG only when confidence is low or the query is complex.
+| Query shape | Better fit | Reason |
+|---|---|---|
+| One fact in one place | Fixed pipeline | One retrieval answers it; the loop adds calls and no information |
+| Comparison of two or more entities | Agent | Each side needs its own query, and one embedding of the question blends them |
+| Second lookup depends on the first result | Agent | Only the first result reveals what to ask next |
+| Vague or mismatched wording | Fixed pipeline plus a query-rewrite step | A single rewrite can recover vocabulary misses without a loop |
+| Tight latency budget | Fixed pipeline | Sequential model calls add up |
+| Audit trail must be deterministic | Fixed pipeline | Same input, same retrieval, easy to replay and test |
 
-**Evaluation.** Track three metrics: (1) retrieval recall — are the right chunks being found? (2) answer faithfulness — is the answer grounded in retrieved context? (3) step efficiency — how many retrieval rounds does the agent need on average? Use the RAGAS framework with Gemini as the judge.
+The cost difference can be derived. Assume 400 input tokens for the system prompt and question, and 1,500 tokens for each search result (five passages of roughly 300 tokens). A fixed pipeline reads 400 + 1,500 = 1,900 input tokens in a single call. The agent makes n + 1 calls, and each call re-reads everything before it, so with n searches its input total is (n + 1) × 400 + 1,500 × (0 + 1 + ... + n). For n = 3 that is 1,600 + 9,000 = 10,600 tokens, about 5.6 times the fixed pipeline, spread over four sequential calls instead of one. At n = 4 the ratio is about 9. Deduplication shrinks later results, so these figures are worst cases, and provider-side caching of the repeated prefix can lower the price without removing the extra sequential calls. The shape still holds: input tokens grow roughly with the square of the number of searches.
 
-**Failure modes.** The agent can loop retrieving the same irrelevant chunks with slightly different queries. Guard against this by tracking seen chunks and injecting "you've already seen these results" into the evaluation context.
+The recommendation, then. Build the fixed pipeline first and measure it. Collect the queries where it fails, and look at their shapes. If multi-fact and multi-hop questions are a small share of traffic, route only those to the agent (a cheap heuristic, such as a low top score or a comparison phrasing in the question, is a reasonable first router) and leave everything else on the fast path. If they dominate, as they might for an internal research tool, run the agent by default and accept the bill. What does not hold up is running the agent on everything because it is the more impressive design.
 
-## When to use agentic RAG vs. naive RAG
+## Measuring whether the agent earns its cost
 
-| Question type | Approach |
-|---|---|
-| Simple factual lookup | Naive RAG (single-shot) |
-| Multi-document synthesis | Agentic RAG |
-| Comparison questions | Agentic RAG with decomposition |
-| Questions requiring current info | Agentic + Google Search grounding |
-| High-stakes answers needing verification | Agentic with self-evaluation |
+Three numbers show whether the loop is worth keeping: the distribution of searches per question (a median of one means the agent is a slow fixed pipeline), the repeat rate (searches returning `already_seen` above zero), and the share of multi-part questions that stopped after a single search, which is the signature of a premature stop. Beyond those, score the answers: faithfulness against the retrieved passages and answer relevance, as defined in [the next post](/blog/evaluating-rag-gemini-judge), and the trajectory itself.
 
-The overhead of agentic RAG is real — more tokens, more latency, more cost. Don't use it for everything. Use it for the queries where single-shot RAG demonstrably fails, and build a routing layer that escalates appropriately.
+The companion `rag-eval` package can score a trace of `RetrievalStep` objects for retrieval efficiency, query diversity, and convergence. Those scores come from an LLM judge, so they inherit the calibration caveats of every judge score; the trajectory post covers the deterministic checks that should run first. The wider treatment of loops, budgets, and stop conditions sits in [Agentic Workflows in Practice](/series/agentic-workflows), and more writing on the retrieval side collects under the [RAG topic hub](/blog/tags/rag).
 
-## Conclusion
-
-Agentic RAG isn't a new model or a new embedding technique — it's a control-flow pattern. The model decides what to retrieve, evaluates the results, and iterates. Google's ADK makes this pattern concrete with a clean tool-use framework, and Gemini 2.5 Flash provides the reasoning capability to drive the loop effectively.
-
-The complete code for this article is available as a [Colab notebook](#). Next in this series: evaluating RAG pipelines systematically using Gemini as an LLM judge.
-
-**Further reading:**
-- [Google ADK documentation](https://google.github.io/adk-docs/)
-- [Vertex AI RAG Engine](https://cloud.google.com/vertex-ai/docs/rag-engine)
-- [Gemini 2.5 Flash API reference](https://ai.google.dev/gemini-api/docs)
+For the official reference, see the [ADK documentation](https://google.github.io/adk-docs/) and the Gemini API guide to [function calling](https://ai.google.dev/gemini-api/docs/function-calling).
