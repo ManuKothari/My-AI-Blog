@@ -33,6 +33,8 @@ const xmpApp1 = (xml: string) => app1(cat(enc.encode("http://ns.adobe.com/xap/1.
 function pngChunk(type: string, data: Uint8Array): Uint8Array {
   return cat(Uint8Array.from(u32(data.length, false)), enc.encode(type), data, Uint8Array.from([0, 0, 0, 0]));
 }
+/** A PNG text chunk: `keyword NUL rest`. */
+const textChunk = (type: string, keyword: string, rest: string) => pngChunk(type, enc.encode(`${keyword}\0${rest}`));
 const png = (...chunks: Uint8Array[]) =>
   cat(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk("IHDR", new Uint8Array(13)), ...chunks, pngChunk("IEND", new Uint8Array(0)));
 
@@ -68,6 +70,16 @@ const CASES: [string, Uint8Array, string, string | null][] = [
     "a.png",
     "unparseable",
   ],
+  ["PNG tEXt Raw profile type exif", png(textChunk("tEXt", "Raw profile type exif", "\n4578")), "a.png", "unparseable"],
+  ["PNG tEXt Raw profile type APP1", png(textChunk("tEXt", "Raw profile type APP1", "\n4578")), "a.png", "unparseable"],
+  ["PNG zTXt is compressed", png(textChunk("zTXt", "Raw profile type xmp", "\0xxxx")), "a.png", "unparseable"],
+  ["PNG zTXt of any keyword", png(textChunk("zTXt", "Comment", "\0xxxx")), "a.png", "unparseable"],
+  ["PNG tEXt XMP with GPS", png(textChunk("tEXt", "XML:com.adobe.xmp", XMP_GPS)), "a.png", "xmp-gps"],
+  ["PNG tEXt XMP without GPS", png(textChunk("tEXt", "XML:com.adobe.xmp", XMP_CLEAN)), "a.png", null],
+  ["PNG tEXt ordinary comment", png(textChunk("tEXt", "Comment", "hello")), "a.png", null],
+  ["PNG iTXt Raw profile type", png(textChunk("iTXt", "Raw profile type exif", "\0\0\0\0xx")), "a.png", "unparseable"],
+  ["WebP XMP block larger than 125 KB", webp({ type: "XMP ", data: enc.encode(`<x ${"a".repeat(130_000)} GPSLatitude="1"/>`) }), "a.webp", "xmp-gps"],
+  ["PNG tEXt XMP block larger than 125 KB", png(textChunk("tEXt", "XML:com.adobe.xmp", `${"a".repeat(130_000)} GPSLatitude`)), "a.png", "xmp-gps"],
   ["WebP EXIF with GPS", webp({ type: "EXIF", data: tiff("II", { gps: true }) }), "a.webp", "exif-gps"],
   ["WebP XMP with GPS", webp({ type: "XMP ", data: enc.encode(XMP_GPS) }), "a.webp", "xmp-gps"],
   ["truncated EXIF", jpeg(exifApp1(tiff("MM", { gps: true, truncated: true }))), "a.jpg", "unparseable"],
@@ -136,6 +148,18 @@ describe("scanImages and main", () => {
 
     expect(code).toBe(0);
     expect(lines).toEqual(["Scanned 1 images: 0 with location metadata"]);
+  });
+
+  it("a read failure names the offending file", async () => {
+    const root = await makeTree(true);
+    const fsImpl = {
+      readdir: (await import("node:fs/promises")).readdir,
+      readFile: async () => {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      },
+    };
+
+    await expect(scanImages([root], fsImpl as never)).rejects.toThrow(/ok\.png.*permission denied/);
   });
 
   it("importing the module runs nothing", async () => {

@@ -20,9 +20,16 @@ const JPEG_XMP_PREFIXES = ["http://ns.adobe.com/xap/1.0/\0", "http://ns.adobe.co
 
 class ParseError extends Error {}
 
+const CHUNK = 8192;
+
+/** Decodes a byte range byte-for-byte (Latin-1) in slices, so large blocks never exceed the argument-count limit. */
 const ascii = (bytes, start, end) => {
   if (start < 0 || end > bytes.length || start > end) throw new ParseError("out of bounds");
-  return String.fromCharCode(...bytes.subarray(start, end));
+  let out = "";
+  for (let i = start; i < end; i += CHUNK) {
+    out += String.fromCharCode(...bytes.subarray(i, Math.min(i + CHUNK, end)));
+  }
+  return out;
 };
 
 function view(bytes) {
@@ -87,7 +94,15 @@ function* jpegSegments(bytes) {
   }
 }
 
-/** Yields EXIF and XMP blocks from PNG `eXIf` and uncompressed `iTXt` chunks. */
+const XMP_PNG_KEYWORD = "XML:com.adobe.xmp";
+const PNG_TEXT_TYPES = ["tEXt", "zTXt", "iTXt"];
+
+/**
+ * Yields EXIF and XMP blocks from PNG `eXIf` chunks and text chunks. Text
+ * chunks that may hide metadata but cannot be read here (any zTXt or
+ * compressed iTXt, any "Raw profile type" ImageMagick/exiftool dump) fail
+ * closed by throwing.
+ */
 function* pngChunks(bytes) {
   let pos = 8;
   while (pos < bytes.length) {
@@ -98,11 +113,15 @@ function* pngChunks(bytes) {
     if (end + 4 > bytes.length) throw new ParseError("chunk overruns file");
     const data = bytes.subarray(start, end);
     if (type === "eXIf") yield { kind: "exif", data };
-    if (type === "iTXt") {
-      const keywordEnd = data.indexOf(0);
-      if (keywordEnd >= 0 && ascii(data, 0, keywordEnd) === "XML:com.adobe.xmp") {
-        if (read(data, keywordEnd + 1, 1) !== 0) throw new ParseError("compressed XMP");
-        yield { kind: "xmp", data: data.subarray(keywordEnd + 3) };
+    if (PNG_TEXT_TYPES.includes(type)) {
+      const nul = data.indexOf(0);
+      const keywordEnd = nul >= 0 ? nul : data.length;
+      const keyword = ascii(data, 0, keywordEnd);
+      if (type === "zTXt") throw new ParseError("compressed text chunk");
+      if (type === "iTXt" && read(data, keywordEnd + 1, 1) !== 0) throw new ParseError("compressed text chunk");
+      if (keyword.startsWith("Raw profile type")) throw new ParseError("raw metadata profile");
+      if (keyword === XMP_PNG_KEYWORD) {
+        yield { kind: "xmp", data: data.subarray(type === "iTXt" ? keywordEnd + 3 : keywordEnd + 1) };
       }
     }
     if (type === "IEND") return;
@@ -185,9 +204,13 @@ export async function scanImages(roots, fsImpl = fsPromises) {
         const scannable = PARSED_EXTENSIONS.includes(ext) || FAIL_CLOSED_EXTENSIONS.includes(ext);
         if (!scannable) continue;
         scanned += 1;
-        const bytes = PARSED_EXTENSIONS.includes(ext) ? new Uint8Array(await fsImpl.readFile(file)) : new Uint8Array(0);
-        const reason = detectImageGps(bytes, file);
-        if (reason) findings.push({ path: displayPath(file), reason });
+        try {
+          const bytes = PARSED_EXTENSIONS.includes(ext) ? new Uint8Array(await fsImpl.readFile(file)) : new Uint8Array(0);
+          const reason = detectImageGps(bytes, file);
+          if (reason) findings.push({ path: displayPath(file), reason });
+        } catch (error) {
+          throw new Error(`${displayPath(file)}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+        }
       }
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
