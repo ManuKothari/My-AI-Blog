@@ -272,10 +272,10 @@ The sequence repeats across rows: stop, scope, contain, repair, encode. Scoping 
 
 Every question above had an answer only because an earlier part made it answerable.
 
-1. [Anatomy of an Agentic Workflow](/blog/anatomy-of-an-agentic-workflow) builds the loop from a naive version into a bounded, resumable harness: step and token budgets, actionable tool errors, a checkpoint after every step, and a verifier that decides when a run is done.
+1. [Agentic Workflow Anatomy: Build the Agent Loop Step by Step](/blog/anatomy-of-an-agentic-workflow) builds the loop from a naive version into a bounded, resumable harness: step and token budgets, actionable tool errors, a checkpoint after every step, and a verifier that decides when a run is done.
 2. [Context Engineering for Long-Running Agents](/blog/context-engineering-for-long-running-agents) argues that context is a budget, not a buffer, and orders the fixes by how much each destroys. Its quadratic input arithmetic, with a different synthetic example, backs the cost formula above.
-3. [Orchestrating Multi-Agent Workflows](/blog/orchestrating-multi-agent-workflows) runs one pull-request review through four orchestration patterns, states when each pays off and what it costs, and ends with a task-graph executor.
+3. [Multi-Agent Orchestration Patterns: When Each One Pays Off](/blog/orchestrating-multi-agent-workflows) runs one pull-request review through four orchestration patterns, states when each pays off and what it costs, and includes a task-graph executor.
 4. [Evaluating Agent Trajectories](/blog/evaluating-agent-trajectories) scores 15 synthetic runs by hand: final-state checks, deterministic step checks, pass@k against pass^k, and judge calibration. Its tiered regression suite is the gate in front of every release.
-5. [Guardrails and Safe Autonomy for Agents](/blog/guardrails-and-safe-autonomy-for-agents) maps what an agent can reach and what can steer it, then builds a fail-closed policy gate and a launch checklist.
+5. [Agent Guardrails: Threat Model, Controls, and a Policy Gate](/blog/guardrails-and-safe-autonomy-for-agents) maps what an agent can reach and what can steer it, then builds a fail-closed policy gate and a launch checklist.
 
 Capability is the cheap part of all this, and it improves on someone else's schedule. Context discipline, evaluation, guardrails, and operations belong to the team shipping the system, and they separate a demonstration from a service that can run overnight unattended. Related posts are collected under the [agentic workflows topic hub](/blog/tags/agentic-workflows).

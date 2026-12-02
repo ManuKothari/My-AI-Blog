@@ -11,7 +11,7 @@ seriesOrder: 3
 
 Agentic RAG with Google ADK takes under 200 lines of Python: one search tool that enforces its own budget, an instruction that teaches a Gemini model to split a question into lookups, and a loop that ADK runs until the model answers in plain text. It pays for itself on questions that need several distinct facts, such as a comparison across API versions. It loses to a fixed retrieve-then-generate pipeline on single-fact lookups, where it spends four model calls to do the work of one. The sensible default is the fixed pipeline, with the agent as an escalation path.
 
-This is part three of [Production RAG](/series/production-rag). The index comes from the [multimodal RAG post](/blog/multimodal-rag-gemini) (embeddings, normalization, brute-force search), and the failure modes the agent compensates for are catalogued in [Beyond Naive RAG](/blog/advanced-rag-patterns-production). Part four, [judging the judge](/blog/evaluating-rag-gemini-judge), covers how to score the result. The walkthrough starts at the end, with the finished agent doing its job, and then builds it up one file at a time.
+This is part three of [Production RAG](/series/production-rag). The index comes from the [multimodal RAG post](/blog/multimodal-rag-gemini) (embeddings, normalization, brute-force search), and the failure modes the agent compensates for are catalogued in [Advanced RAG Patterns](/blog/advanced-rag-patterns-production). Part four, [RAG evaluation with a Gemini judge](/blog/evaluating-rag-gemini-judge), covers how to score the result. The walkthrough starts at the end, with the finished agent doing its job, and then builds it up one file at a time.
 
 ## What the finished agent does with one question
 
@@ -298,7 +298,7 @@ web_agent = Agent(
 #   tools=[search_docs, AgentTool(agent=web_agent)]
 ```
 
-Whether the restriction still applies depends on the ADK and model versions, so check the current documentation before relying on either form. The policy question matters more than the plumbing. A public-web tool sends query text to an outside service, and its results are unvetted text entering an agent that has tools. Instruct the agent to prefer the docs and to label any claim that came from the web, and read the controls in [Guardrails and Safe Autonomy for Agents](/blog/guardrails-and-safe-autonomy-for-agents) before pointing this at anything sensitive. The corrective-RAG fallback in [Beyond Naive RAG](/blog/advanced-rag-patterns-production) is this same idea as a fixed pipeline stage.
+Whether the restriction still applies depends on the ADK and model versions, so check the current documentation before relying on either form. The policy question matters more than the plumbing. A public-web tool sends query text to an outside service, and its results are unvetted text entering an agent that has tools. Instruct the agent to prefer the docs and to label any claim that came from the web, and read the controls in [Agent Guardrails: Threat Model, Controls, and a Policy Gate](/blog/guardrails-and-safe-autonomy-for-agents) before pointing this at anything sensitive. The corrective-RAG fallback in [Advanced RAG Patterns](/blog/advanced-rag-patterns-production) is this same idea as a fixed pipeline stage.
 
 ## Agentic RAG vs. a fixed pipeline: when does each win?
 

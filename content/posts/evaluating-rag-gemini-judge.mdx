@@ -15,7 +15,7 @@ This is part four of [Production RAG](/series/production-rag), after [multimodal
 
 ## Why automated RAG scoring is tempting, and where it lies
 
-RAG fails quietly. A retriever that returns the wrong chunk still yields a fluent answer, and nothing raises an error. Every change (a new embedding model, a chunk-size tweak, an edited prompt, a pattern from [Beyond Naive RAG](/blog/advanced-rag-patterns-production)) needs a before-and-after comparison, and nobody rereads 200 answers by hand after the third change. A judge makes the loop cheap enough to run on every change. The [RAGAS paper](https://arxiv.org/abs/2309.15217) helped popularize the approach with reference-free LLM scoring of retrieval and generation, and the pitch is mostly true. The scores still mislead in four ways.
+RAG fails quietly. A retriever that returns the wrong chunk still yields a fluent answer, and nothing raises an error. Every change (a new embedding model, a chunk-size tweak, an edited prompt, a pattern from [Advanced RAG Patterns](/blog/advanced-rag-patterns-production)) needs a before-and-after comparison, and nobody rereads 200 answers by hand after the third change. A judge makes the loop cheap enough to run on every change. The [RAGAS paper](https://arxiv.org/abs/2309.15217) helped popularize the approach with reference-free LLM scoring of retrieval and generation, and the pitch is mostly true. The scores still mislead in four ways.
 
 Faithfulness is measured against the retrieved context, not against reality. An answer that accurately restates a stale chunk scores 1.0. The metric audits source discipline, not correctness.
 
