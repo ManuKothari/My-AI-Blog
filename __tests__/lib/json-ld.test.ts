@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Profile } from "@/lib/profile";
-import type { PostMeta } from "@/lib/posts";
+import { makePost } from "../fixtures/post";
 import {
   PERSON_ID,
   WEBSITE_ID,
@@ -48,7 +48,7 @@ const profileFixture: Profile = {
   now: { updated: "2026-01-01", sections: [] },
 };
 
-const post: PostMeta = {
+const post = makePost({
   slug: "my-post",
   title: "My Post",
   description: "A post about things.",
@@ -56,7 +56,7 @@ const post: PostMeta = {
   tags: ["rag", "evaluation"],
   readingTime: 7,
   wordCount: 1400,
-};
+});
 
 describe("serializeJsonLd", () => {
   it("escapes closing script tags and round-trips", () => {

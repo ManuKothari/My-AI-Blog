@@ -2,21 +2,22 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import AuthorCard from "@/app/components/AuthorCard";
 import SeriesNav from "@/app/components/SeriesNav";
-import type { PostMeta } from "@/lib/posts";
 import { getSeriesNavigation } from "@/lib/post-relations";
 import { siteConfig } from "@/lib/site";
+import { makePost } from "../fixtures/post";
 
-const part = (n: number): PostMeta => ({
-  slug: `part-${n}`,
-  title: `Part title ${n}`,
-  description: "d",
-  date: `2026-0${n}-01`,
-  tags: ["rag"],
-  series: "Production RAG",
-  seriesOrder: n,
-  readingTime: 5,
-  wordCount: 1000,
-});
+const part = (n: number) =>
+  makePost({
+    slug: `part-${n}`,
+    title: `Part title ${n}`,
+    description: "d",
+    date: `2026-0${n}-01`,
+    tags: ["rag"],
+    series: "Production RAG",
+    seriesOrder: n,
+    readingTime: 5,
+    wordCount: 1000,
+  });
 const parts = [part(1), part(2), part(3)];
 
 describe("SeriesNav", () => {

@@ -7,18 +7,10 @@ import {
   groupPostsByYear,
 } from "@/lib/post-relations";
 
-function post(slug: string, overrides: Partial<PostMeta> = {}): PostMeta {
-  return {
-    slug,
-    title: slug,
-    description: `${slug} description`,
-    date: "2026-01-01",
-    tags: [],
-    readingTime: 1,
-    wordCount: 100,
-    ...overrides,
-  };
-}
+import { makePost } from "../fixtures/post";
+
+const post = (slug: string, overrides: Partial<PostMeta> = {}) =>
+  makePost({ slug, ...overrides });
 
 describe("getRelatedPosts", () => {
   it("excludes the current post", () => {

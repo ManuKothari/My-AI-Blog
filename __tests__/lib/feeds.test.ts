@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { PostMeta } from "@/lib/posts";
 import { buildLlmsTxt, buildRssXml, escapeXml } from "@/lib/feeds";
 
-function post(overrides: Partial<PostMeta> = {}): PostMeta {
-  return {
+import { makePost } from "../fixtures/post";
+
+const post = (overrides: Partial<PostMeta> = {}) =>
+  makePost({
     slug: "first",
     title: "First",
     description: "First description",
@@ -13,8 +15,7 @@ function post(overrides: Partial<PostMeta> = {}): PostMeta {
     readingTime: 3,
     wordCount: 600,
     ...overrides,
-  };
-}
+  });
 
 describe("escapeXml", () => {
   it("escapes the five XML special characters", () => {

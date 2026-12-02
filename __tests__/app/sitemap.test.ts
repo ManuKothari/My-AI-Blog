@@ -10,19 +10,12 @@ vi.mock("@/lib/posts", () => ({
   getAllPosts: async () => posts.current,
 }));
 
+import { makePost } from "../fixtures/post";
+
 import sitemap from "@/app/sitemap";
 
-function post(overrides: Partial<PostMeta> & { slug: string }): PostMeta {
-  return {
-    title: overrides.slug,
-    description: "d",
-    date: "2026-01-01",
-    tags: [],
-    readingTime: 1,
-    wordCount: 100,
-    ...overrides,
-  };
-}
+const post = (overrides: Partial<PostMeta> & { slug: string }) =>
+  makePost(overrides);
 
 function entry(entries: Awaited<ReturnType<typeof sitemap>>, path: string) {
   return entries.find((e) => e.url === absoluteUrl(path));

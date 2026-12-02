@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import type { PostMeta } from "@/lib/posts";
 import {
   DEFAULT_OG_IMAGE,
   TITLE_SUFFIX,
@@ -11,8 +10,9 @@ import {
   truncateMeta,
 } from "@/lib/seo";
 import { siteConfig } from "@/lib/site";
+import { makePost } from "../fixtures/post";
 
-const post: PostMeta = {
+const post = makePost({
   slug: "evaluating-rag",
   title: "Evaluating RAG",
   description: "How to evaluate retrieval pipelines.",
@@ -20,7 +20,7 @@ const post: PostMeta = {
   tags: ["rag", "evaluation"],
   readingTime: 5,
   wordCount: 1000,
-};
+});
 
 describe("truncateMeta", () => {
   it("leaves short text unchanged", () => {

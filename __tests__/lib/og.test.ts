@@ -1,18 +1,15 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import type { PostMeta } from "@/lib/posts";
 import type { SeriesNavigation } from "@/lib/post-relations";
 import { postOgKicker, titleFontSize } from "@/lib/og";
+import { makePost } from "../fixtures/post";
 
-const post: PostMeta = {
+const post = makePost({
   slug: "p",
   title: "P",
   description: "d",
-  date: "2026-01-01",
   tags: ["rag", "agents"],
-  readingTime: 1,
-  wordCount: 100,
-};
+});
 
 describe("titleFontSize", () => {
   it.each([

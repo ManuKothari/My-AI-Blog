@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { getAllPostSlugs, type PostMeta } from "@/lib/posts";
+import { getAllPostSlugs } from "@/lib/posts";
 import {
   TOPIC_HUBS,
   getTagSummaries,
@@ -8,17 +8,9 @@ import {
   tagHref,
 } from "@/lib/topics";
 
-function post(slug: string, tags: string[]): PostMeta {
-  return {
-    slug,
-    title: slug,
-    description: slug,
-    date: "2026-01-01",
-    tags,
-    readingTime: 1,
-    wordCount: 100,
-  };
-}
+import { makePost } from "../fixtures/post";
+
+const post = (slug: string, tags: string[]) => makePost({ slug, tags });
 
 describe("tagHref", () => {
   it("encodes spaces and lowercases like existing links", () => {
