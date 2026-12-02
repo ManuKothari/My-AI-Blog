@@ -1,121 +1,163 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { getAllPosts } from "@/lib/posts";
-import NewsletterSignup from "./components/NewsletterSignup";
+import { getAllSeries } from "@/lib/post-relations";
+import { getTagSummaries, isIndexableTag, tagHref } from "@/lib/topics";
+import { profile } from "@/lib/profile";
+import { personSchema, webSiteSchema } from "@/lib/json-ld";
+import FollowCta from "./components/FollowCta";
+import HomeHero from "./components/HomeHero";
+import JsonLd from "./components/JsonLd";
+import PostList from "./components/PostList";
+
+const LATEST_COUNT = 5;
+const PROJECT_COUNT = 3;
+
+const moreLink =
+  "text-sm font-medium text-accent underline-offset-4 hover:underline";
+
+/** Numbered mono section label over an H2, shared by every home section. */
+function Section({
+  number,
+  title,
+  action,
+  children,
+}: {
+  number: string;
+  title: string;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section className="py-12">
+      <div className="mb-6 flex items-baseline justify-between gap-4">
+        <h2 className="text-2xl font-semibold tracking-tight">
+          <span className="mr-3 font-mono text-sm text-subtle">{number}</span>
+          {title}
+        </h2>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
 
 export default async function Home() {
   const posts = await getAllPosts();
+  const series = getAllSeries(posts);
+  const summaries = getTagSummaries(posts).filter((t) =>
+    isIndexableTag(t.tag, t.count),
+  );
+  const topics = [
+    ...summaries.filter((t) => t.hub),
+    ...summaries.filter((t) => !t.hub),
+  ];
+  const projects = profile.projects.slice(0, PROJECT_COUNT);
 
   return (
-    <main className="max-w-5xl mx-auto p-8 font-sans">
-      <header className="mb-12 border-b pb-8 mt-12">
-        <h1 className="text-4xl font-bold mb-2">Manu Kothari</h1>
-        <p className="text-xl text-zinc-600 dark:text-zinc-400">
-          Senior Machine Learning Engineer | AI &amp; RAG Specialist
-        </p>
-        <div className="flex gap-4 mt-4 text-sm text-blue-600 dark:text-blue-400">
-          <a
-            href="https://linkedin.com/in/manukothari"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            LinkedIn
-          </a>
-          <a
-            href="https://github.com/ManuKothari"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            GitHub
-          </a>
-        </div>
-      </header>
-
-      <section className="mb-12">
-        <h2 className="text-2xl font-semibold mb-4">About Me</h2>
-        <p className="leading-relaxed text-zinc-700 dark:text-zinc-300">
-          I build production-grade AI systems, specializing in Large Language
-          Models, Natural Language Processing, and Retrieval-Augmented Generation
-          (RAG). Currently engineering machine learning solutions at Apple, with
-          previous award-winning AI implementations at Myntra. I write about
-          taking AI from prototype to production.
-        </p>
-      </section>
-
-      <section className="mb-12">
-        <h2 className="text-2xl font-semibold mb-6">Interactive Demos</h2>
-        <div className="border p-6 rounded-xl shadow-sm hover:shadow-md transition-shadow">
-          <span className="text-sm font-medium text-blue-600 dark:text-blue-400 uppercase tracking-wide">
-            Live Demo
-          </span>
-          <h3 className="text-xl font-bold mt-2 mb-3">
-            <Link
-              href="/demos/multimodal"
-              className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-            >
-              Multimodal AI Analysis with Gemini
+    <>
+      <HomeHero />
+      <main className="mx-auto max-w-5xl px-6">
+        <Section
+          number="01"
+          title="Writing"
+          action={
+            <Link href="/blog" className={moreLink}>
+              All writing &rarr;
             </Link>
-          </h3>
-          <p className="text-zinc-700 dark:text-zinc-300 mb-4">
-            Upload any image and watch Gemini 2.5 Flash analyze it in real time
-            with streaming output. Built with the Vercel AI SDK.
-          </p>
-          <Link
-            href="/demos/multimodal"
-            className="text-blue-600 dark:text-blue-400 font-medium"
-          >
-            Try it &rarr;
-          </Link>
-        </div>
-      </section>
+          }
+        >
+          <PostList posts={posts.slice(0, LATEST_COUNT)} variant="compact" showTags={false} headingLevel={3} />
+        </Section>
 
-      <section>
-        <h2 className="text-2xl font-semibold mb-6">Latest Articles</h2>
-        <div className="space-y-4">
-          {posts.map((post) => (
-            <article
-              key={post.slug}
-              className="border p-6 rounded-xl shadow-sm hover:shadow-md transition-shadow"
-            >
-              <div className="flex items-center gap-3 text-sm text-zinc-500">
-                {post.tags?.[0] && (
-                  <span className="font-medium tracking-wide uppercase">
-                    {post.tags[0]}
-                  </span>
-                )}
-                <time dateTime={post.date}>
-                  {new Date(post.date).toLocaleDateString("en-US", {
-                    year: "numeric",
-                    month: "long",
-                    day: "numeric",
-                  })}
-                </time>
-                <span>&middot; {post.readingTime} min read</span>
-              </div>
-              <h3 className="text-xl font-bold mt-2 mb-3">
+        {series.length > 0 ? (
+          <Section number="02" title="Series">
+            <div className="space-y-8">
+              {series.map((s) => (
+                <div key={s.name}>
+                  <h3 className="font-medium">{s.name}</h3>
+                  <ol className="mt-3 list-inside list-decimal space-y-1.5 text-muted marker:font-mono marker:text-subtle">
+                    {s.parts.map((part) => (
+                      <li key={part.slug}>
+                        <Link
+                          href={`/blog/${part.slug}`}
+                          className="transition-colors hover:text-accent"
+                        >
+                          {part.title}
+                        </Link>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </div>
+          </Section>
+        ) : null}
+
+        <Section
+          number="03"
+          title="Topics"
+          action={
+            <Link href="/blog/tags" className={moreLink}>
+              All topics &rarr;
+            </Link>
+          }
+        >
+          <ul className="flex flex-wrap gap-2">
+            {topics.map(({ tag, count }) => (
+              <li key={tag}>
                 <Link
-                  href={`/blog/${post.slug}`}
-                  className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                  href={tagHref(tag)}
+                  className="rounded border border-border px-2.5 py-1 font-mono text-xs text-muted transition-colors hover:text-accent"
                 >
-                  {post.title}
+                  #{tag} <span className="text-subtle">{count}</span>
                 </Link>
-              </h3>
-              <p className="text-zinc-700 dark:text-zinc-300 mb-4">
-                {post.description}
-              </p>
-              <Link
-                href={`/blog/${post.slug}`}
-                className="text-blue-600 dark:text-blue-400 font-medium"
-              >
-                Read Article &rarr;
-              </Link>
-            </article>
-          ))}
-        </div>
-      </section>
+              </li>
+            ))}
+          </ul>
+        </Section>
 
-      <section className="mt-12">
-        <NewsletterSignup />
-      </section>
-    </main>
+        <Section
+          number="04"
+          title="Projects"
+          action={
+            <Link href="/projects" className={moreLink}>
+              All projects &rarr;
+            </Link>
+          }
+        >
+          <ul className="grid gap-4 sm:grid-cols-3">
+            {projects.map((project) => (
+              <li
+                key={project.slug}
+                className="rounded-lg border border-border p-5"
+              >
+                <h3 className="font-semibold tracking-tight">
+                  {project.external ? (
+                    <a
+                      href={project.href}
+                      className="transition-colors hover:text-accent"
+                    >
+                      {project.name}
+                    </a>
+                  ) : (
+                    <Link
+                      href={project.href}
+                      className="transition-colors hover:text-accent"
+                    >
+                      {project.name}
+                    </Link>
+                  )}
+                </h3>
+                <p className="mt-2 text-sm text-muted">{project.summary}</p>
+              </li>
+            ))}
+          </ul>
+        </Section>
+
+        <FollowCta />
+      </main>
+      <JsonLd data={[webSiteSchema(), personSchema()]} />
+    </>
   );
 }

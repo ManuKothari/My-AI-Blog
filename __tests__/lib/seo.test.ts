@@ -10,6 +10,7 @@ import {
   formatPostTitle,
   truncateMeta,
 } from "@/lib/seo";
+import { siteConfig } from "@/lib/site";
 
 const post: PostMeta = {
   slug: "evaluating-rag",
@@ -80,6 +81,21 @@ describe("buildPageMetadata", () => {
   it("includes the default OG image", () => {
     expect(meta.openGraph?.images).toEqual([DEFAULT_OG_IMAGE]);
     expect(meta.twitter?.images).toEqual([DEFAULT_OG_IMAGE.url]);
+  });
+
+  it("appends the brand suffix to social titles", () => {
+    expect(meta.openGraph?.title).toBe(`About${TITLE_SUFFIX}`);
+    expect(meta.twitter?.title).toBe(`About${TITLE_SUFFIX}`);
+  });
+
+  it("does not repeat the brand when the title already carries it", () => {
+    const home = buildPageMetadata({
+      title: siteConfig.title,
+      description: "d",
+      path: "/",
+    });
+    expect(home.openGraph?.title).toBe(siteConfig.title);
+    expect(home.twitter?.title).toBe(siteConfig.title);
   });
 
   it("passes robots through for thin pages", () => {

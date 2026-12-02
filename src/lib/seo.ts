@@ -74,11 +74,11 @@ export function buildPageMetadata(input: {
   robots?: Metadata["robots"];
 }): Metadata {
   const description = truncateMeta(input.description);
-  const social = baseSocial(
-    input.path,
-    `${input.title}${TITLE_SUFFIX}`,
-    description,
-  );
+  // A title that already names the brand (the home page) takes no suffix.
+  const socialTitle = input.title.includes(siteConfig.name)
+    ? input.title
+    : `${input.title}${TITLE_SUFFIX}`;
+  const social = baseSocial(input.path, socialTitle, description);
   return {
     title: input.title,
     description,
