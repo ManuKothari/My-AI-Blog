@@ -4,6 +4,14 @@ export const CHAT_MAX_BODY_BYTES = 64 * 1024;
 /** 4 MiB: fits the base64 data URL of a ~3 MB image, below Vercel's 4.5 MB platform limit. */
 export const ANALYZE_MAX_BODY_BYTES = 4 * 1024 * 1024;
 
+/**
+ * Largest raw image the analyze route can accept: base64 inflates by 4/3, and
+ * 1 KiB is reserved for the data-URL prefix, JSON wrapper, and prompt. Pure
+ * constants only, so client code can import this module without server code.
+ */
+export const ANALYZE_MAX_IMAGE_BYTES =
+  Math.floor((ANALYZE_MAX_BODY_BYTES - 1024) / 4) * 3;
+
 const TOO_LARGE = "Request body too large";
 const INVALID_JSON = "Invalid JSON body";
 

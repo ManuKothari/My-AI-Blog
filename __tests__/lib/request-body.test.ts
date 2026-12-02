@@ -1,6 +1,28 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { readJsonBody } from "@/lib/request-body";
+import {
+  ANALYZE_MAX_BODY_BYTES,
+  ANALYZE_MAX_IMAGE_BYTES,
+  readJsonBody,
+} from "@/lib/request-body";
+
+describe("ANALYZE_MAX_IMAGE_BYTES", () => {
+  const envelope = (rawBytes: number) =>
+    JSON.stringify({
+      image: `data:image/jpeg;base64,${Buffer.alloc(rawBytes).toString("base64")}`,
+    });
+
+  it("is a raw size whose base64 request body still fits the server cap", () => {
+    const body = Buffer.byteLength(envelope(ANALYZE_MAX_IMAGE_BYTES));
+    expect(body).toBeLessThanOrEqual(ANALYZE_MAX_BODY_BYTES);
+  });
+
+  it("is far enough below the cap that the base64 overhead is accounted for", () => {
+    expect(ANALYZE_MAX_IMAGE_BYTES).toBeLessThan(ANALYZE_MAX_BODY_BYTES * 0.76);
+    const body = Buffer.byteLength(envelope(ANALYZE_MAX_IMAGE_BYTES + 3 * 1024));
+    expect(body).toBeGreaterThan(ANALYZE_MAX_BODY_BYTES);
+  });
+});
 
 const LIMIT = 100;
 /** Bytes added around the payload by `{"a":""}`. */

@@ -1,6 +1,10 @@
 "use client";
 
 import { useState, useRef, type ChangeEvent } from "react";
+import { ANALYZE_MAX_IMAGE_BYTES } from "@/lib/request-body";
+
+const MAX_IMAGE_MB = Math.round(ANALYZE_MAX_IMAGE_BYTES / (1024 * 1024));
+const TOO_LARGE_TEXT = `Image must be under ${MAX_IMAGE_MB} MB.`;
 
 export default function MultimodalDemo() {
   const [imageData, setImageData] = useState<string | null>(null);
@@ -17,8 +21,8 @@ export default function MultimodalDemo() {
       setError("Please select an image file.");
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      setError("Image must be under 10 MB.");
+    if (file.size > ANALYZE_MAX_IMAGE_BYTES) {
+      setError(TOO_LARGE_TEXT);
       return;
     }
     setError(null);
@@ -41,6 +45,7 @@ export default function MultimodalDemo() {
         body: JSON.stringify({ image: imageData, prompt: prompt || undefined }),
       });
 
+      if (res.status === 413) throw new Error(TOO_LARGE_TEXT);
       if (!res.ok) {
         throw new Error(`Analysis failed: ${res.statusText}`);
       }
