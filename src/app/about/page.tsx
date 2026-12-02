@@ -1,245 +1,294 @@
-import type { Metadata } from "next";
+import type { ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import JsonLd from "../components/JsonLd";
+import PageHeader from "../components/PageHeader";
+import { breadcrumbSchema, profilePageSchema } from "@/lib/json-ld";
+import { formatPostDate, getAllPosts } from "@/lib/posts";
+import { profile } from "@/lib/profile";
+import { buildPageMetadata } from "@/lib/seo";
+import { siteConfig } from "@/lib/site";
 
-export const metadata: Metadata = {
+export const metadata = buildPageMetadata({
   title: "About",
   description:
     "Manu Kothari — Senior ML Engineer at Apple, specializing in LLMs, RAG, and production AI systems. Georgia Tech CS (ML), University Gold Medalist.",
-  alternates: { canonical: "/about" },
-};
+  path: "/about",
+});
 
-export default function AboutPage() {
+const SECOND_PARAGRAPH =
+  "Before Apple, I built award-winning AI systems at Myntra (Walmart-Flipkart Group) that shipped to millions of users. I hold an M.S. in Computer Science (ML) from Georgia Tech with a 4.0 GPA and a B.E. from PES Institute of Technology as University Gold Medalist.";
+
+const WRITING_BLURB =
+  "I write about taking AI from prototype to production: RAG architectures, LLM evaluation, multimodal embeddings, agentic systems, and the engineering that makes them reliable at scale.";
+
+const link =
+  "text-accent underline decoration-border underline-offset-4 transition-colors hover:decoration-accent";
+
+function Section({
+  id,
+  index,
+  heading,
+  children,
+}: {
+  id: string;
+  index: number;
+  heading: string;
+  children: ReactNode;
+}) {
   return (
-    <main className="max-w-5xl mx-auto px-6 py-12">
-      <header className="mb-12 border-b pb-8">
-        <Link
-          href="/"
-          className="text-sm text-blue-600 dark:text-blue-400"
-        >
-          &larr; Home
-        </Link>
-        <h1 className="text-4xl font-bold mt-4">About Me</h1>
-      </header>
+    <section aria-labelledby={id} className="mt-14">
+      <h2 id={id} className="kicker mb-6">
+        {String(index).padStart(2, "0")} — {heading}
+      </h2>
+      {children}
+    </section>
+  );
+}
 
-      <div className="not-prose flex flex-col sm:flex-row items-start gap-8 mb-10">
-        <Image
-          src="/images/manu-kothari-512.jpg"
-          alt="Manu Kothari"
-          width={180}
-          height={180}
-          className="rounded-2xl shadow-md"
-          priority
-        />
-        <div>
-          <p className="text-lg text-zinc-700 dark:text-zinc-300 leading-relaxed">
-            Senior Machine Learning Engineer at Apple, where I work on
-            Apple Intelligence — building retrieval-augmented generation
-            pipelines that run on-device to power personal context in photos
-            ranking and retrieval.
-          </p>
-          <p className="text-lg text-zinc-700 dark:text-zinc-300 leading-relaxed mt-3">
-            Before Apple, I built award-winning AI systems at Myntra
-            (Walmart-Flipkart Group) that shipped to millions of users. I hold
-            an M.S. in Computer Science (ML) from Georgia Tech with a 4.0 GPA
-            and a B.E. from PES Institute of Technology as University Gold
-            Medalist.
-          </p>
-          <div className="flex gap-4 mt-4 text-sm">
-            <a
-              href="https://linkedin.com/in/manukothari"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-blue-600 dark:text-blue-400 hover:underline"
-            >
-              LinkedIn
-            </a>
-            <a
-              href="https://github.com/ManuKothari"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-blue-600 dark:text-blue-400 hover:underline"
-            >
-              GitHub
-            </a>
-            <a
-              href="mailto:manukothari@gmail.com"
-              className="text-blue-600 dark:text-blue-400 hover:underline"
-            >
-              Email
-            </a>
-          </div>
-        </div>
-      </div>
-
-      <div className="prose prose-zinc dark:prose-invert max-w-none">
-        <p>
-          I write about taking AI from prototype to production: RAG
-          architectures, LLM evaluation, multimodal embeddings, agentic systems,
-          and the engineering that makes them reliable at scale.
-        </p>
-
-        <h2>What I Work On</h2>
-        <ul>
-          <li>
-            <strong>Retrieval-Augmented Generation</strong> — Production RAG
-            pipelines including on-device retrieval, agentic multi-step
-            retrieval, hybrid search, and evaluation frameworks
-          </li>
-          <li>
-            <strong>Large Language Models</strong> — Fine-tuning, prompt
-            engineering, structured output, LLM-as-judge evaluation, and
-            deployment at scale
-          </li>
-          <li>
-            <strong>Multimodal AI</strong> — Systems that reason across text,
-            images, and video using shared embedding spaces and
-            vision-language models
-          </li>
-          <li>
-            <strong>Search &amp; Ranking</strong> — Improved search precision
-            by 4% on high-traffic queries (top 15%) serving millions of
-            global users across international locales
-          </li>
-        </ul>
-
-        <h2>Experience</h2>
-
-        <h3>Apple Inc. — Cupertino, CA</h3>
-        <p className="text-sm text-zinc-500 -mt-2">
-          Senior Machine Learning Engineer (Oct 2021 – Present)
-          <br />
-          Machine Learning Engineer (Jun 2019 – Oct 2021)
-        </p>
-        <ul>
-          <li>
-            Apple Intelligence: RAG pipeline for personal intelligence using
-            on-device models to enhance photos ranking and retrieval
-          </li>
-          <li>
-            Improved search precision by 4% for high-traffic queries,
-            improving accuracy for millions of global users across
-            international locales
-          </li>
-        </ul>
-
-        <h3>Myntra (Walmart-Flipkart Group) — Bangalore, India</h3>
-        <p className="text-sm text-zinc-500 -mt-2">
-          Associate Data Scientist (Jul 2016 – Jul 2018)
-        </p>
-        <ul>
-          <li>
-            Engineered SABRE (Smart AI-driven Returns) — improved ROC AUC from
-            0.67 to 0.82, reduced false positives by 13%, won{" "}
-            <strong>
-              &ldquo;Effective Tech Implementation of the Year&rdquo;
-            </strong>{" "}
-            at IFF &apos;18
-          </li>
-          <li>
-            Drove on-hold cases from 1.7% to 0.2%, resulting in a 38-point
-            increase in return NPS
-          </li>
-        </ul>
-
-        <h2>Education</h2>
-        <ul>
-          <li>
-            <strong>Georgia Institute of Technology</strong> — M.S. Computer
-            Science (Machine Learning specialization), <strong>GPA 4.0/4.0</strong>
-          </li>
-          <li>
-            <strong>University of Illinois Urbana-Champaign</strong> — MBA,
-            Gies College of Business
-          </li>
-          <li>
-            <strong>PES Institute of Technology</strong> — B.E. Computer
-            Science &amp; Engineering,{" "}
-            <strong>University Gold Medalist, GPA 9.96/10.0</strong>
-          </li>
-        </ul>
-
-        <h2>Honors &amp; Awards</h2>
-        <ul>
-          <li>
-            <strong>2018</strong> — Winner, Innovation Challenge at Myntra
-            (out of 6,000 employees)
-          </li>
-          <li>
-            <strong>2017</strong> — Runner Up, SyneHack — All India AI
-            Hackathon by Synechron
-          </li>
-          <li>
-            <strong>2016</strong> — Finalist (South Asia), IET Present Around
-            the World
-          </li>
-          <li>
-            <strong>2016</strong> — Best Student of the Graduating Class,
-            Hamsa-Karthik Alumni Award
-          </li>
-          <li>
-            <strong>2015</strong> — SAP Star Merit Scholarship Award, Rank 1
-          </li>
-          <li>
-            <strong>2014</strong> — Runner Up, IET India Scholarship Award
-            (among 16,000 students)
-          </li>
-          <li>
-            <strong>2014</strong> — Winner, App.Ly Hackathon by SAP Labs
-          </li>
-        </ul>
-
-        <h2>Open Source &amp; Projects</h2>
-        <ul>
-          <li>
-            <strong>
+function Intro() {
+  const contacts = [
+    { label: "LinkedIn", href: siteConfig.socials.linkedin, external: true },
+    { label: "GitHub", href: siteConfig.socials.github, external: true },
+    { label: "Email", href: `mailto:${siteConfig.email}`, external: false },
+  ];
+  return (
+    <div className="flex flex-col items-start gap-8 sm:flex-row">
+      <Image
+        src={siteConfig.avatar}
+        alt={`Portrait of ${siteConfig.name}`}
+        width={180}
+        height={180}
+        preload
+        className="h-[180px] w-[180px] shrink-0 rounded-lg border border-border object-cover"
+      />
+      <div className="max-w-2xl space-y-4 text-lg">
+        <p>{profile.summary}</p>
+        <p className="text-muted">{SECOND_PARAGRAPH}</p>
+        <p className="text-muted">{WRITING_BLURB}</p>
+        <ul className="flex flex-wrap gap-x-5 gap-y-2 pt-1 text-base">
+          {contacts.map(({ label, href, external }) => (
+            <li key={label}>
               <a
-                href="https://github.com/ManuKothari/rag-eval"
-                target="_blank"
-                rel="noopener noreferrer"
+                href={href}
+                className={link}
+                {...(external
+                  ? { target: "_blank", rel: "me noopener noreferrer" }
+                  : {})}
               >
-                rag-eval
+                {label}
               </a>
-            </strong>{" "}
-            — Python framework for evaluating RAG pipelines using LLM-as-judge
-            (faithfulness, relevance, context precision, recall)
-          </li>
+            </li>
+          ))}
         </ul>
-        <p>
-          Check out my{" "}
-          <Link href="/blog">technical articles</Link> and{" "}
-          <Link href="/demos">interactive demos</Link> for deep dives into
-          production AI systems.
-        </p>
-
-        <h2>Speaking &amp; Community</h2>
-        <p>
-          I write about ML systems at the intersection of research and
-          production. Topics I cover: RAG architecture, agentic AI patterns,
-          LLM evaluation, multimodal embeddings, and the Google AI ecosystem
-          (Gemini, ADK, Vertex AI).
-        </p>
-        <p>
-          Interested in having me speak at your event or collaborate on a
-          project? Reach out on{" "}
-          <a
-            href="https://linkedin.com/in/manukothari"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            LinkedIn
-          </a>{" "}
-          or{" "}
-          <a
-            href="https://github.com/ManuKothari"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            GitHub
-          </a>
-          .
-        </p>
       </div>
+    </div>
+  );
+}
+
+function FocusAreas() {
+  return (
+    <ul className="grid gap-6 sm:grid-cols-2">
+      {profile.focusAreas.map((area) => (
+        <li key={area.name}>
+          <h3 className="font-semibold">{area.name}</h3>
+          <p className="mt-1 text-muted">{area.description}</p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Experience() {
+  return (
+    <ol className="space-y-10 border-l border-border pl-6">
+      {profile.experience.map((job) => (
+        <li key={job.organization}>
+          <h3 className="font-semibold">
+            {job.organization}
+            <span className="font-normal text-muted"> — {job.location}</span>
+          </h3>
+          <ul className="mt-1 font-mono text-[0.8125rem] text-subtle">
+            {job.roles.map((role) => (
+              <li key={role.title}>
+                {role.title} ({role.start} – {role.end ?? "Present"})
+              </li>
+            ))}
+          </ul>
+          <ul className="mt-3 list-disc space-y-2 pl-5 marker:text-subtle">
+            {job.highlights.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Education() {
+  return (
+    <ul className="space-y-4">
+      {profile.education.map((entry) => (
+        <li key={entry.institution}>
+          <p className="font-semibold">{entry.institution}</p>
+          <p className="text-muted">
+            {entry.degree}
+            {entry.detail ? ` · ${entry.detail}` : ""}
+          </p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Honors() {
+  return (
+    <ul className="space-y-3">
+      {profile.honors.map((honor) => (
+        <li key={`${honor.year}-${honor.title}`} className="flex gap-4">
+          <span className="w-12 shrink-0 font-mono text-sm text-subtle">
+            {honor.year}
+          </span>
+          <span>{honor.title}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function OpenSource() {
+  const projects = profile.projects.filter((p) => p.kind === "open-source");
+  return (
+    <>
+      <ul className="space-y-4">
+        {projects.map((project) => (
+          <li key={project.slug}>
+            <a
+              href={project.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${link} font-semibold`}
+            >
+              {project.name}
+            </a>
+            <span className="text-muted"> — {project.summary}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-6 text-muted">
+        More in{" "}
+        <Link href="/projects" className={link}>
+          projects
+        </Link>{" "}
+        and the{" "}
+        <Link href="/demos" className={link}>
+          interactive demos
+        </Link>
+        .
+      </p>
+    </>
+  );
+}
+
+function Speaking() {
+  if (profile.talks.length > 0) {
+    return (
+      <ul className="space-y-3">
+        {profile.talks.map((talk) => (
+          <li key={`${talk.event}-${talk.title}`}>
+            {talk.href ? (
+              <a href={talk.href} className={link}>
+                {talk.title}
+              </a>
+            ) : (
+              talk.title
+            )}
+            <span className="text-muted">
+              {" "}
+              — {talk.event}, {talk.date}
+            </span>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  return (
+    <div className="max-w-2xl space-y-4">
+      <p className="text-muted">{profile.speakingTopics}</p>
+      <p>
+        Interested in having me speak at your event or collaborate on a project?
+        Reach out by{" "}
+        <a href={`mailto:${siteConfig.email}`} className={link}>
+          email
+        </a>{" "}
+        or on{" "}
+        <a
+          href={siteConfig.socials.linkedin}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={link}
+        >
+          LinkedIn
+        </a>
+        .
+      </p>
+    </div>
+  );
+}
+
+export default async function AboutPage() {
+  const writing = (await getAllPosts()).slice(0, 4);
+  return (
+    <main className="mx-auto max-w-5xl px-6 py-12">
+      <PageHeader
+        kicker="About"
+        title="About Me"
+        description={profile.headline}
+      />
+      <Intro />
+      <Section id="focus" index={1} heading="Focus areas">
+        <FocusAreas />
+      </Section>
+      <Section id="experience" index={2} heading="Experience">
+        <Experience />
+      </Section>
+      <Section id="education" index={3} heading="Education">
+        <Education />
+      </Section>
+      <Section id="honors" index={4} heading="Honors & awards">
+        <Honors />
+      </Section>
+      <Section id="open-source" index={5} heading="Open source & projects">
+        <OpenSource />
+      </Section>
+      <Section id="writing" index={6} heading="Selected writing">
+        <ul className="space-y-3">
+          {writing.map((post) => (
+            <li key={post.slug}>
+              <Link href={`/blog/${post.slug}`} className={link}>
+                {post.title}
+              </Link>
+              <span className="font-mono text-[0.8125rem] text-subtle">
+                {" "}
+                · {formatPostDate(post.date)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </Section>
+      <Section id="speaking" index={7} heading="Speaking & community">
+        <Speaking />
+      </Section>
+      <JsonLd
+        data={[
+          profilePageSchema(),
+          breadcrumbSchema([
+            { name: "Home", path: "/" },
+            { name: "About", path: "/about" },
+          ]),
+        ]}
+      />
     </main>
   );
 }
