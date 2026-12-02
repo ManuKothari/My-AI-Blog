@@ -1,0 +1,183 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from "vitest";
+import { findUploadViolations, main, parseArgs } from "../../scripts/vercel-deploy.mjs";
+
+/** A listing that satisfies every required path and contains nothing forbidden. */
+const CLEAN_FILES = ["package.json", "next.config.ts", "src/app/layout.tsx", "content/posts/hello.mdx", "public/icon.svg"];
+const CLEAN_JSON = JSON.stringify({ files: CLEAN_FILES.map((file) => ({ file })) });
+
+type Result = { code: number; stdout: string; stderr: string };
+
+/** Recording stand-in for the `vercel` CLI: never spawns a process. */
+function fakeRunner(results: Result[]) {
+  const calls: { command: string; args: string[] }[] = [];
+  const run = async (command: string, args: string[]) => {
+    calls.push({ command, args });
+    return results[calls.length - 1] ?? { code: 0, stdout: "", stderr: "" };
+  };
+  return { run, calls };
+}
+
+const ok = (stdout: string): Result => ({ code: 0, stdout, stderr: "" });
+
+describe("findUploadViolations", () => {
+  it("flags a secret file in a JSON listing", () => {
+    const listing = JSON.stringify({ files: [...CLEAN_FILES, "nametoken.txt"] });
+
+    expect(findUploadViolations(listing).forbidden).toEqual(["nametoken.txt"]);
+  });
+
+  it("flags a missing required build input", () => {
+    const listing = JSON.stringify({ files: CLEAN_FILES.filter((f) => f !== "next.config.ts") });
+
+    expect(findUploadViolations(listing).missing).toEqual(["next.config.ts"]);
+  });
+
+  it("tolerates nested JSON and plain-text listings", () => {
+    const nested = JSON.stringify({ a: { b: [{ path: "src/app/layout.tsx" }, { path: ".env.local" }] } });
+    const text = ["Uploading:", "  ./package.json", "  plans/secret-plan.md", "  .vercel/project.json"].join("\n");
+
+    expect(findUploadViolations(nested).forbidden).toEqual([".env.local"]);
+    expect(findUploadViolations(text).forbidden).toEqual(["plans/secret-plan.md", ".vercel/project.json"]);
+  });
+
+  it("flags every forbidden pattern", () => {
+    const forbidden = [
+      "package-lock.json",
+      ".env",
+      ".env.production",
+      "packages/rag-eval/main.py",
+      "__tests__/a.test.ts",
+      "scripts/vercel-deploy.mjs",
+      ".claude/settings.json",
+      "tsconfig.tsbuildinfo",
+    ];
+
+    const result = findUploadViolations(JSON.stringify({ files: [...CLEAN_FILES, ...forbidden] }));
+
+    expect(result.forbidden).toEqual(forbidden);
+  });
+
+  it("passes a clean listing", () => {
+    expect(findUploadViolations(CLEAN_JSON)).toEqual({ forbidden: [], missing: [] });
+  });
+
+  it("fails an empty listing through the required paths", () => {
+    expect(findUploadViolations("").missing).toEqual([
+      "package.json",
+      "next.config.ts",
+      "src/app/layout.tsx",
+      "content/posts/",
+    ]);
+  });
+});
+
+describe("parseArgs", () => {
+  it.each([
+    [["--check", "--project", "my-ai-blog"], { check: true, project: "my-ai-blog", scope: undefined }],
+    [["--project", "my-ai-blog"], { check: false, project: "my-ai-blog", scope: undefined }],
+    [["--project", "my-ai-blog", "--scope", "team"], { check: false, project: "my-ai-blog", scope: "team" }],
+  ])("accepts %j", (argv, expected) => {
+    expect(parseArgs(argv)).toEqual(expected);
+  });
+
+  it.each([
+    ["--project without a value", ["--project"]],
+    ["--project followed by a flag", ["--project", "--check"]],
+    ["--scope without a value", ["--project", "p", "--scope"]],
+    ["an unknown flag", ["--project", "p", "--force"]],
+    ["no --project", ["--check"]],
+  ])("rejects %s with a usage error", (_name, argv) => {
+    expect(() => parseArgs(argv)).toThrow(/usage/i);
+  });
+});
+
+describe("main", () => {
+  it("--check never requests a production deploy", async () => {
+    const { run, calls } = fakeRunner([ok(CLEAN_JSON)]);
+
+    const code = await main(["--check", "--project", "my-ai-blog"], { run, log: vi.fn() });
+
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].command).toBe("vercel");
+    expect(calls[0].args).toEqual(["deploy", "--dry", "--non-interactive", "--project", "my-ai-blog"]);
+    expect(calls[0].args).not.toContain("--prod");
+  });
+
+  it("passes --scope to the dry run when given", async () => {
+    const { run, calls } = fakeRunner([ok(CLEAN_JSON)]);
+
+    await main(["--check", "--project", "p", "--scope", "team"], { run, log: vi.fn() });
+
+    expect(calls[0].args).toEqual(["deploy", "--dry", "--non-interactive", "--project", "p", "--scope", "team"]);
+  });
+
+  it("violations exit 1 without a production deploy", async () => {
+    const listing = JSON.stringify({ files: [...CLEAN_FILES, "nametoken.txt"] });
+    const { run, calls } = fakeRunner([ok(listing)]);
+    const lines: string[] = [];
+
+    const code = await main(["--project", "my-ai-blog"], { run, log: (l: string) => lines.push(l) });
+
+    expect(code).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(calls.flatMap((c) => c.args)).not.toContain("--prod");
+    expect(lines.join("\n")).toContain("nametoken.txt");
+    expect(lines.at(-1)).toBe("Upload check: 6 files, 1 forbidden, 0 missing");
+  });
+
+  it("a failing dry run fails closed", async () => {
+    const { run, calls } = fakeRunner([{ code: 1, stdout: CLEAN_JSON, stderr: "boom" }]);
+
+    const code = await main(["--project", "my-ai-blog"], { run, log: vi.fn() });
+
+    expect(code).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(calls.flatMap((c) => c.args)).not.toContain("--prod");
+  });
+
+  it("a clean listing without --check requests exactly one production deploy with --project", async () => {
+    const { run, calls } = fakeRunner([ok(CLEAN_JSON), ok("https://my-ai-blog-abc.vercel.app\n")]);
+    const lines: string[] = [];
+
+    const code = await main(["--project", "my-ai-blog"], { run, log: (l: string) => lines.push(l) });
+
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].args).toEqual(["deploy", "--prod", "--yes", "--project", "my-ai-blog"]);
+    expect(calls.filter((c) => c.args.includes("--prod"))).toHaveLength(1);
+    expect(lines).toContain("https://my-ai-blog-abc.vercel.app");
+    expect(lines.at(-1)).toBe("Upload check: 5 files, 0 forbidden, 0 missing");
+  });
+
+  it("a failing production deploy returns 1", async () => {
+    const { run } = fakeRunner([ok(CLEAN_JSON), { code: 1, stdout: "", stderr: "denied" }]);
+
+    expect(await main(["--project", "p"], { run, log: vi.fn() })).toBe(1);
+  });
+
+  it("a usage error returns 2 without running vercel", async () => {
+    const { run, calls } = fakeRunner([]);
+
+    const code = await main(["--check"], { run, log: vi.fn() });
+
+    expect(code).toBe(2);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("importing the module runs nothing", async () => {
+    const fetchStub = vi.fn();
+    vi.stubGlobal("fetch", fetchStub);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const spawn = vi.fn();
+    vi.doMock("node:child_process", () => ({ spawn, spawnSync: spawn, exec: spawn, execFile: spawn }));
+
+    vi.resetModules();
+    await import("../../scripts/vercel-deploy.mjs");
+
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+  });
+});

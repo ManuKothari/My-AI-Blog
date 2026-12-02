@@ -14,7 +14,9 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "audit:site": "node scripts/audit-site.mjs",
-    "audit:images": "node scripts/scan-image-metadata.mjs"
+    "audit:images": "node scripts/scan-image-metadata.mjs",
+    "deploy:check": "npm run audit:images && node scripts/vercel-deploy.mjs --check",
+    "deploy": "npm run audit:images && node scripts/vercel-deploy.mjs"
   },
   "dependencies": {
     "@ai-sdk/google": "^3.0.75",

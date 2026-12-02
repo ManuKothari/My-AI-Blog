@@ -1,0 +1,16 @@
+# Deployment upload allowlist.
+#
+# The Vercel CLI ignores .gitignore, so nothing here is excluded by it. This
+# file is an allowlist: ignore everything, then re-include only the build
+# inputs. SCAN_ROOTS in scripts/scan-image-metadata.mjs must stay aligned with
+# the directory re-includes below, so every uploaded image is scanned for GPS
+# metadata first.
+/*
+!/src
+!/content
+!/public
+!/package.json
+!/next.config.ts
+!/tsconfig.json
+!/postcss.config.mjs
+!/eslint.config.mjs
