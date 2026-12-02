@@ -1,6 +1,7 @@
 import { streamText, convertToModelMessages } from "ai";
 import { google } from "@ai-sdk/google";
 import { getAllPosts } from "@/lib/posts";
+import { CHAT_MAX_BODY_BYTES, readJsonBody } from "@/lib/request-body";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import matter from "gray-matter";
@@ -23,7 +24,9 @@ async function loadBlogContent(): Promise<string> {
 }
 
 export async function POST(req: Request) {
-  const { messages } = await req.json();
+  const body = await readJsonBody(req, CHAT_MAX_BODY_BYTES);
+  if (!body.ok) return body.response;
+  const { messages } = body.data as { messages: Parameters<typeof convertToModelMessages>[0] };
 
   const blogContent = await loadBlogContent();
 

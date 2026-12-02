@@ -1,0 +1,60 @@
+/** 64 KiB: roughly 16k tokens of history, far beyond a normal widget conversation. */
+export const CHAT_MAX_BODY_BYTES = 64 * 1024;
+
+/** 4 MiB: fits the base64 data URL of a ~3 MB image, below Vercel's 4.5 MB platform limit. */
+export const ANALYZE_MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+const TOO_LARGE = "Request body too large";
+const INVALID_JSON = "Invalid JSON body";
+
+export type JsonBodyResult =
+  | { ok: true; data: unknown }
+  | { ok: false; response: Response };
+
+function reject(message: string, status: number): JsonBodyResult {
+  return { ok: false, response: new Response(message, { status }) };
+}
+
+/**
+ * Parses a JSON request body under a byte cap. A declared Content-Length over
+ * the cap fails without reading; otherwise the stream is read incrementally
+ * and cancelled as soon as it passes the cap. Failures are plain text.
+ */
+export async function readJsonBody(
+  request: Request,
+  maxBytes: number,
+): Promise<JsonBodyResult> {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return reject(TOO_LARGE, 413);
+  }
+
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  if (request.body) {
+    const reader = request.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > maxBytes) {
+        await reader.cancel();
+        return reject(TOO_LARGE, 413);
+      }
+      chunks.push(value);
+    }
+  }
+
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    return { ok: true, data: JSON.parse(new TextDecoder().decode(bytes)) };
+  } catch {
+    return reject(INVALID_JSON, 400);
+  }
+}
