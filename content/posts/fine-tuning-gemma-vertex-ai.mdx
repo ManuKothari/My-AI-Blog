@@ -1,245 +1,323 @@
 ---
-title: "Fine-Tuning Gemma 3 for Domain-Specific Tasks on Vertex AI"
-description: "A production guide to adapting Google's Gemma 3 open-weight models using QLoRA, covering dataset preparation, training on Vertex AI, evaluation, and common failure modes — with benchmarks on a real classification task."
-date: "2026-05-12"
-tags: ["Gemma", "Fine-Tuning", "Vertex AI", "LoRA", "Tutorial"]
+title: "Fine-Tuning Gemma on Vertex AI: When to Do It and How"
+description: "A decision-first guide to fine-tuning Gemma on Vertex AI: when prompting, RAG, or distillation wins, then data, LoRA settings, evaluation, and serving cost."
+date: "2026-01-22"
+updated: "2026-12-02"
+tags: ["Gemma", "Fine-Tuning", "Vertex AI", "LoRA", "Tutorial", "Evaluation"]
 slug: "fine-tuning-gemma-vertex-ai"
 ---
 
-Open-weight models are useful precisely because you can adapt them to your domain. A general-purpose 12B-parameter model knows a lot about everything and not enough about your specific task — your internal taxonomy, your error categories, your domain jargon. Fine-tuning bridges that gap.
+Fine-tuning Gemma on Vertex AI pays off when a model already has the knowledge a task needs but applies it inconsistently: a drifting label taxonomy, unstable output format, a tone no prompt pins down, or a large model's bill on a narrow job. It does not pay off for adding facts, which belong in retrieval. The sensible order is a strong prompted baseline, then LoRA tuning of the smallest Gemma that might work, then a held-out evaluation that separates a real gain from noise. Most of the effort goes into data and measurement, not GPU configuration.
 
-Gemma 3 (Gemma Team, Google DeepMind, 2024; arXiv:2403.08295) is Google's open-weight model family derived from Gemini research, shipping in 1B, 4B, 12B, and 27B parameter variants. The instruction-tuned versions (`gemma-3-*-it`) are already aligned via SFT + RLHF, which means fine-tuning is about *narrowing* the model's capability to your domain, not teaching it to follow instructions from scratch.
+The data and evaluation code below is plain Python that runs as written. The Vertex AI and training-library snippets are outlines; products and library arguments move quickly, so check them against current documentation.
 
-This post covers the full workflow: preparing a dataset, fine-tuning Gemma 3 12B with QLoRA on Vertex AI, evaluating the results, and avoiding the failure modes that waste GPU hours.
+## Should you fine-tune at all?
 
-## Why Gemma 3, and why fine-tune at all
+Four techniques compete for the same problem, and each repairs a different failure.
 
-Three reasons to fine-tune rather than prompt-engineer:
+| Technique | What it fixes | What it cannot fix |
+| --- | --- | --- |
+| Prompting (instructions, few-shot, structured output) | Ambiguous instructions, format, tone | Knowledge the model lacks; consistency once prompts grow long and costly |
+| RAG | Missing, private, or changing knowledge; citations; per-user permissions | Style, format, decision habits; reasoning errors |
+| Fine-tuning (supervised, usually LoRA) | Consistent format and labels, domain style, shorter prompts | Reliable fact injection, citations, fresh knowledge, noisy labels |
+| Distillation (small student, larger teacher) | Serving cost and latency when a large model already does the task | Anything the teacher gets wrong |
 
-1. **Consistency.** A fine-tuned model produces outputs in your format every time, without multi-page system prompts that eat context and cost tokens.
-2. **Latency.** Shorter prompts (no few-shot examples needed) mean faster inference.
-3. **Quality ceiling.** For classification, extraction, and structured tasks, fine-tuning reliably outperforms prompting once you have 500+ high-quality examples (Hu et al., 2022; arXiv:2106.09685).
+Diagnose by reading errors. If the model lacks information the answer needs, tuning will not install it reliably: Gekhman et al. (2024) found that models acquire new facts slowly during fine-tuning, and that examples teaching unfamiliar facts increased hallucination. Facts belong in retrieval, covered in the [Production RAG series](/series/production-rag) and in [advanced RAG patterns](/blog/advanced-rag-patterns-production).
 
-Why Gemma 3 specifically: the 12B model hits a practical sweet spot. It's large enough to retain strong general capabilities after fine-tuning, small enough to serve on a single A100, and multimodal (SigLIP vision encoder at 4B+) if you need image understanding. Google's open license permits commercial use.
+If the model has the information but handles it inconsistently, write the best prompt possible first, because that prompt is the number the tuned model must beat. If a large model does the job and the invoice is the problem, distill: let it label unlabeled inputs, check a sample by hand, and tune a small model on the result, after reading the teacher's terms of service. The techniques stack, and a tuned model for behavior plus retrieval for facts is a common pairing.
 
-## QLoRA: the pragmatic default
+When open weights are not a requirement, Vertex AI also offers supervised tuning of Gemini models, which removes the serving problem; tunable versions and pricing change often, so check the documentation. The [Gemini-tagged posts](/blog/tags/gemini) cover pipelines built on those models. The rest of this guide covers open weights.
 
-Full fine-tuning a 12B model requires ~96 GB of GPU memory and updates all 12 billion parameters. For most domain-adaptation tasks, this is overkill.
+## Which Gemma, and why not start big?
 
-LoRA (Low-Rank Adaptation; Hu, Shen, Wallis et al., ICLR 2022; arXiv:2106.09685) freezes the pretrained weights and injects small trainable low-rank matrices at each attention layer. This cuts trainable parameters by 10,000x while preserving 95-99% of full fine-tuning quality.
+Gemma 3 ships in 1B, 4B, 12B, and 27B sizes. The 1B is text-only; the other three accept images through a SigLIP vision encoder, per the [Gemma 3 technical report](https://arxiv.org/abs/2503.19786). The `-it` checkpoints are instruction-tuned and the usual starting point for a narrow task with modest data.
 
-QLoRA (Dettmers, Pagnoni et al., NeurIPS 2023; arXiv:2305.14314) goes further: it loads the base model in 4-bit NormalFloat (NF4) quantization, then trains LoRA adapters in bf16 on top. The result is a 12B model fine-tunable on a single GPU with ~12 GB of VRAM.
+Start with the smallest size that might work. A narrow task gives a tuned small model its best chance of matching a larger prompted one, and the evaluation below settles whether it does. A 4B model is cheaper to train, host, and iterate on, and the learning curve in the next section shows whether climbing to 12B is warranted. Newer Gemma generations may exist; check Model Garden, since the recipe does not depend on size.
 
-```text
-┌──────────────────────────────────────────────────────┐
-│  Base Model (frozen, 4-bit NF4 quantized)            │
-│                                                      │
-│  ┌─────────┐     ┌─────────┐                         │
-│  │ q_proj   │ ──▶ │ LoRA A  │──▶ LoRA B ──▶ + ──▶    │
-│  │ (frozen) │     │ (r=32)  │   (r=32)     merge     │
-│  └─────────┘     └─────────┘                         │
-│                                                      │
-│  Same pattern for v_proj, k_proj, o_proj             │
-└──────────────────────────────────────────────────────┘
-```
+Gemma ships under its own [terms of use](https://ai.google.dev/gemma/terms), not an OSI-approved license; commercial use is allowed within stated restrictions. The Hugging Face repositories are gated: accept the license and give the training environment a token.
 
-The key hyperparameters:
+## How much data does it take?
 
-| Parameter | Recommended | Why |
-|---|---|---|
-| LoRA rank (`r`) | 16–64 | Higher = more capacity, more memory. 32 is the sweet spot for most tasks. |
-| LoRA alpha | 2 × rank | Scaling factor. Convention is `alpha = 2r`. |
-| Target modules | `q_proj`, `v_proj` minimum | Add `k_proj`, `o_proj`, `gate_proj`, `up_proj` for more capacity if rank alone isn't enough. |
-| Learning rate | 1e-4 | For LoRA specifically. Full fine-tuning uses 2e-5. |
-| Epochs | 2–4 | More epochs on small datasets = overfitting. |
-| Batch size | 4–8 (with gradient accumulation) | Effective batch of 32 via accumulation is standard. |
+No threshold survives a change of task. Quality dominates quantity: LIMA fine-tuned a 65B model on 1,000 curated examples and reported competitive chat behavior ([Zhou et al., 2023](https://arxiv.org/abs/2305.11206)). As priors, a few hundred clean examples reveal whether tuning helps at all on a narrow task, and harder tasks usually need thousands.
 
-## Dataset preparation
+The measurement that replaces those rules of thumb is a learning curve. Train on 25%, 50%, and 100% of the training set with identical settings and score each on the validation set. If doubling the data moves the score by less than the noise interval computed below, more data of the same kind will not help; look at label quality and class definitions instead. If the curve still climbs, collect more, aimed at the cases the model currently gets wrong.
 
-Gemma 3 uses a specific chat template. Your training data must match it exactly:
+## How should the data be prepared?
 
-```text
-<start_of_turn>user
-Classify this customer message into one of: [billing, technical, account, other].
-Message: "I can't log in and the reset email never arrives"
-<end_of_turn>
-<start_of_turn>model
-technical
-<end_of_turn>
-```
+Split before doing anything else. Deduplicate, split stratified by label, and lock the test set before any augmentation or prompt iteration. Exact deduplication misses paraphrases, and conversational data needs splitting by thread or customer rather than by message; otherwise near-identical context lands on both sides and inflates the score.
 
-Format your dataset as JSONL with a `messages` array:
+Audit labels next: two people labeling the same 50 to 100 examples expose ambiguous classes, and a model cannot be more consistent than its labels. Tuned classifiers also drift toward the majority label when classes are imbalanced.
+
+Format is where subtle bugs live. Gemma marks turns with `<start_of_turn>user`, `<start_of_turn>model`, and `<end_of_turn>`, and its published template has no system role; system text folds into the first user turn. Hand-built strings are where doubled `<bos>` tokens and missing end-of-turn markers come from. Store messages with the standard `assistant` role, let the tokenizer's chat template render the `model` turn, and train with exactly the prompt the deployed system will send.
 
 ```python
 import json
+import random
+from pathlib import Path
 
-def format_example(input_text: str, label: str, task_prompt: str) -> dict:
+LABELS = ["billing", "technical", "account", "other"]
+TASK_PROMPT = (
+    "Classify this customer message into exactly one of: "
+    + ", ".join(LABELS)
+    + ". Reply with the label only."
+)
+
+
+def normalize(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def deduplicate(rows: list[dict]) -> list[dict]:
+    """Drop exact repeats after whitespace and case normalization."""
+    seen: set[str] = set()
+    unique = []
+    for row in rows:
+        key = normalize(row["text"])
+        if key not in seen:
+            seen.add(key)
+            unique.append(row)
+    return unique
+
+
+def split_rows(
+    rows: list[dict], seed: int = 13, val_frac: float = 0.1, test_frac: float = 0.1
+) -> dict[str, list[dict]]:
+    """Stratified split. Run it before any augmentation, so copies cannot leak."""
+    rng = random.Random(seed)
+    by_label: dict[str, list[dict]] = {}
+    for row in deduplicate(rows):
+        by_label.setdefault(row["label"], []).append(row)
+    splits: dict[str, list[dict]] = {"train": [], "val": [], "test": []}
+    for group in by_label.values():
+        rng.shuffle(group)
+        n_test = max(1, round(len(group) * test_frac))
+        n_val = max(1, round(len(group) * val_frac))
+        splits["test"] += group[:n_test]
+        splits["val"] += group[n_test : n_test + n_val]
+        splits["train"] += group[n_test + n_val :]
+    return splits
+
+
+def to_record(row: dict) -> dict:
+    """Prompt-completion format: the loss can be limited to the label tokens."""
     return {
-        "messages": [
-            {"role": "user", "content": f"{task_prompt}\nMessage: \"{input_text}\""},
-            {"role": "model", "content": label},
-        ]
+        "prompt": [{"role": "user", "content": f"{TASK_PROMPT}\n\nMessage: {row['text']}"}],
+        "completion": [{"role": "assistant", "content": row["label"]}],
     }
 
-# Generate training file
-with open("train.jsonl", "w") as f:
-    for example in training_data:
-        record = format_example(example["text"], example["label"], TASK_PROMPT)
-        f.write(json.dumps(record) + "\n")
+
+def write_jsonl(path: Path, records: list[dict]) -> None:
+    with path.open("w", encoding="utf-8") as f:
+        for record in records:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def build_files(rows: list[dict], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    splits = split_rows(rows)
+    write_jsonl(out_dir / "train.jsonl", [to_record(r) for r in splits["train"]])
+    write_jsonl(out_dir / "val.jsonl", [to_record(r) for r in splits["val"]])
+    write_jsonl(out_dir / "test.jsonl", splits["test"])  # raw rows: scored, never trained on
 ```
 
-**Dataset sizing guidelines:**
+Recent TRL releases accept this prompt-completion layout and, by default, compute loss on the completion only; confirm that for the pinned version. Otherwise a single-word label is a rounding error inside a loss dominated by prompt tokens.
 
-| Examples | Expected outcome |
-|---|---|
-| 100–500 | Marginal improvement. Better than zero-shot, worse than few-shot for many tasks. |
-| 500–2,000 | Reliable improvement for classification and extraction. The minimum for production. |
-| 2,000–10,000 | Strong domain adaptation. Diminishing returns above this for most structured tasks. |
-| 10,000+ | Full domain specialization. Worth it for high-stakes production systems. |
+## How do you know it worked?
 
-Quality matters more than quantity. 500 carefully curated examples outperform 5,000 noisy ones. Curate aggressively: remove ambiguous labels, deduplicate near-identical examples, balance class distribution.
+Decide this before training, because the baseline is part of the result. Three scores on one frozen test set matter: the base model with a zero-shot prompt, the base model with the best prompt available, and the tuned model. The second is the real opponent.
 
-## Training with Hugging Face + PEFT
+Metrics follow the task: accuracy and per-class precision, recall, and F1 for classification; exact match and field-level F1 for extraction. Open-ended output calls for a rubric-scored LLM judge, calibrated against human labels on a sample; [building a Gemini LLM-as-judge for RAG](/blog/evaluating-rag-gemini-judge) covers the mechanics, and Zheng et al. ([arXiv:2306.05685](https://arxiv.org/abs/2306.05685)) document the position and verbosity biases to calibrate for.
 
-The most portable approach — works on any GPU (local, cloud, Colab):
+Noise decides conclusions on small test sets. At 90% accuracy on 200 examples, the standard error is the square root of 0.9 × 0.1 / 200, about 2.1 points, so a 95% interval spans roughly plus or minus 4 points, and a 3-point gain is indistinguishable from luck. Scoring both models on the same examples tightens the estimate, because hard examples hurt both. Take synthetic counts: the base model is right on 160 of 200, and tuning fixes 20 of its errors while breaking 6, a net gain of 7 points. An unpaired comparison gives plus or minus 7 points, which reaches zero. A paired one gives plus or minus 4.9, and the bootstrap below reports roughly 2 to 12 points: a real gain, if a modest one.
+
+```python
+import random
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class GainEstimate:
+    gain: float
+    low: float
+    high: float
+
+
+def accuracy(preds: list[str], gold: list[str]) -> float:
+    return sum(p == g for p, g in zip(preds, gold)) / len(gold)
+
+
+def paired_bootstrap(
+    base_preds: list[str],
+    tuned_preds: list[str],
+    gold: list[str],
+    n_boot: int = 10_000,
+    seed: int = 0,
+) -> GainEstimate:
+    """Accuracy gain of tuned over base, with a 95% bootstrap interval.
+
+    Examples are resampled together, so a hard example that both models miss
+    cancels out instead of adding noise.
+    """
+    rng = random.Random(seed)
+    n = len(gold)
+    base_ok = [p == g for p, g in zip(base_preds, gold)]
+    tuned_ok = [p == g for p, g in zip(tuned_preds, gold)]
+    diffs = []
+    for _ in range(n_boot):
+        idx = [rng.randrange(n) for _ in range(n)]
+        diffs.append(sum(tuned_ok[i] - base_ok[i] for i in idx) / n)
+    diffs.sort()
+    return GainEstimate(
+        gain=accuracy(tuned_preds, gold) - accuracy(base_preds, gold),
+        low=diffs[int(0.025 * n_boot)],
+        high=diffs[int(0.975 * n_boot) - 1],
+    )
+```
+
+Two more checks belong in the harness. Tuning narrows behavior, so run a few general prompts (instruction following, off-domain questions) before and after, with a pass threshold fixed in advance. And evaluate the artifact that ships: the merged, quantized, served model can differ from the notebook's adapter, and users meet the served one.
+
+## LoRA, QLoRA, or full fine-tuning?
+
+LoRA freezes the pretrained weights and learns a low-rank update for selected matrices: for a matrix of shape d by k, rank r replaces dk trainable values with r(d + k). Hu et al. report quality on par with or better than full fine-tuning on their benchmarks, with 10,000 times fewer trainable parameters at GPT-3 175B scale ([arXiv:2106.09685](https://arxiv.org/abs/2106.09685)). QLoRA stores the frozen base in 4-bit NormalFloat and trains LoRA adapters on top ([arXiv:2305.14314](https://arxiv.org/abs/2305.14314)).
+
+Memory arithmetic explains the choice. For a 12B model, weights alone take 24 GB in bf16 and about 6 GB in 4-bit. Full fine-tuning with mixed-precision Adam is commonly budgeted at 16 bytes per parameter (bf16 weights and gradients, an fp32 master copy, two optimizer moments), roughly 190 GB before activations: a multi-GPU job. LoRA keeps the bf16 base and adds little optimizer state; QLoRA shrinks the base to about 6 GB.
+
+Activations then set the floor. Gemma 3 uses a vocabulary of about 262,000 tokens, so fp32 logits cost roughly 1 MB per token: 4.3 GB for one 4,096-token sequence, 17 GB for a micro-batch of four, depending on the trainer's loss implementation. Micro-batch size and sequence length often decide which GPU fits, more than parameter count does.
+
+The rule that follows: LoRA in bf16 when the base fits, since it trains faster and adds no quantization error. QLoRA when it does not, accepting slower steps and a mild mismatch between the 4-bit weights the adapter trained against and the bf16 weights it is served on, which the evaluation above should catch. Full fine-tuning only for large domain shifts such as a new language, with abundant data and a multi-GPU budget. For narrow classification and extraction, LoRA is usually enough.
+
+## Which hyperparameters matter, and where should they start?
+
+These are starting points with reasons, not decrees. Change one setting at a time, learning rate first, because rank, alpha, and dropout rarely rescue a bad learning rate or bad data.
+
+| Setting | Start at | Reasoning |
+| --- | --- | --- |
+| LoRA rank | 16 | Adaptation is low-rank in practice; QLoRA's authors saw little effect from rank once all linear layers were adapted. Raise it only if training loss plateaus high. |
+| LoRA alpha | 16 to 32 | Scales the update by alpha over rank; a ratio of 1 to 2 is common. |
+| Target modules | All linear layers: q, k, v, o, gate, up, down | QLoRA reported this was needed to match full fine-tuning. |
+| Learning rate | 1e-4 to 2e-4 | LoRA tolerates about ten times the rate of full fine-tuning (roughly 1e-5 to 2e-5). The most sensitive knob; sweep three values. |
+| Epochs | 2 to 3 | Small datasets overfit quickly. Score the task metric each epoch. |
+| Max length | Longest realistic input plus the label | Truncation cuts the end of a sequence, where the label sits. |
+| Precision | bf16 | fp16 has a narrower range, and Gemma models have been reported to overflow in it. T4-class GPUs lack native bf16. |
+
+On the multimodal sizes, a plain list of module names can also match projection layers in the vision encoder; inspect `model.named_modules()` and restrict targets to the language model unless adapting vision is the point.
 
 ```python
 import torch
+from datasets import load_dataset
+from peft import LoraConfig
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-from peft import LoraConfig, get_peft_model
-from trl import SFTTrainer, SFTConfig
+from trl import SFTConfig, SFTTrainer
 
-MODEL_ID = "google/gemma-3-12b-it"
+MODEL_ID = "google/gemma-3-4b-it"  # smallest size that plausibly works; gated on Hugging Face
 
-# 4-bit quantization config
 bnb_config = BitsAndBytesConfig(
     load_in_4bit=True,
     bnb_4bit_quant_type="nf4",
-    bnb_4bit_compute_dtype=torch.bfloat16,
     bnb_4bit_use_double_quant=True,
+    bnb_4bit_compute_dtype=torch.bfloat16,
 )
-
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+# Which Auto class loads the 4B and larger checkpoints has changed between
+# transformers releases (text-only versus image-text). Follow the model card.
 model = AutoModelForCausalLM.from_pretrained(
     MODEL_ID,
     quantization_config=bnb_config,
+    torch_dtype=torch.bfloat16,
     device_map="auto",
 )
 
-# LoRA configuration
-lora_config = LoraConfig(
-    r=32,
-    lora_alpha=64,
-    target_modules=["q_proj", "v_proj", "k_proj", "o_proj"],
+data = load_dataset(
+    "json", data_files={"train": "train.jsonl", "validation": "val.jsonl"}
+)
+
+peft_config = LoraConfig(
+    r=16,
+    lora_alpha=32,
     lora_dropout=0.05,
+    target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
     task_type="CAUSAL_LM",
 )
 
-# Training
-trainer = SFTTrainer(
-    model=model,
-    train_dataset=train_dataset,
-    eval_dataset=eval_dataset,
-    peft_config=lora_config,
-    args=SFTConfig(
-        output_dir="./gemma-finetuned",
-        num_train_epochs=3,
-        per_device_train_batch_size=4,
-        gradient_accumulation_steps=8,
-        learning_rate=1e-4,
-        lr_scheduler_type="cosine",
-        warmup_ratio=0.1,
-        bf16=True,
-        logging_steps=10,
-        eval_strategy="steps",
-        eval_steps=50,
-        save_steps=100,
-        max_seq_length=4096,
-    ),
+args = SFTConfig(
+    output_dir="gemma-lora",
+    num_train_epochs=3,
+    per_device_train_batch_size=2,
+    gradient_accumulation_steps=16,  # effective batch of 32
+    learning_rate=1e-4,
+    lr_scheduler_type="cosine",
+    warmup_ratio=0.1,
+    bf16=True,
+    gradient_checkpointing=True,
+    max_length=1024,  # called max_seq_length in older TRL releases
+    eval_strategy="epoch",
+    save_strategy="epoch",
+    logging_steps=10,
 )
 
+trainer = SFTTrainer(
+    model=model,
+    args=args,
+    train_dataset=data["train"],
+    eval_dataset=data["validation"],
+    processing_class=tokenizer,
+    peft_config=peft_config,
+)
 trainer.train()
-trainer.save_model("./gemma-finetuned")
+trainer.save_model("gemma-lora/adapter")
 ```
 
-Memory footprint: ~12 GB VRAM for 12B with QLoRA. Fits on a T4 (16 GB), comfortably on an A100 (40/80 GB).
+This is an outline, not a tested script. Pin the versions of `transformers`, `peft`, `trl`, and `bitsandbytes`, and read the [PEFT](https://huggingface.co/docs/peft) and [TRL](https://huggingface.co/docs/trl) documentation for those releases; argument names have changed more than once.
 
-## Training on Vertex AI
+## How do you run it on Vertex AI?
 
-For teams on Google Cloud, Vertex AI offers managed fine-tuning that abstracts GPU provisioning:
-
-**Option 1: Managed Tuning (simplest)**
-
-Upload your JSONL to GCS, select `gemma-3-12b-it` from the Model Garden, configure adapter size and epochs, and launch. Vertex handles infrastructure, checkpointing, and artifact management. Limited hyperparameter control.
-
-**Option 2: Custom Training Job (full control)**
-
-Package your training script in a Docker container and submit via `gcloud ai custom-jobs create`. You specify the GPU type (A100 recommended), instance count, and training code. This gives you full access to the training loop — learning rate schedules, custom evaluation, early stopping.
+Two routes exist, and which one covers a given Gemma size changes over time. Model Garden's Gemma model cards link notebooks and recipes that launch fine-tuning as a Vertex AI custom training job: the fastest start, with hyperparameter control limited to what the recipe exposes. The alternative is a Custom Job running your own container, with full control of the script above.
 
 ```bash
+# Outline: verify flags and machine types against the current gcloud reference.
 gcloud ai custom-jobs create \
   --region=us-central1 \
-  --display-name=gemma-finetune \
-  --worker-pool-spec=machine-type=a2-highgpu-1g,replica-count=1,container-image-uri=gcr.io/your-project/gemma-trainer:latest
+  --display-name=gemma-lora-run \
+  --worker-pool-spec=machine-type=a2-highgpu-1g,replica-count=1,accelerator-type=NVIDIA_TESLA_A100,accelerator-count=1,container-image-uri=us-central1-docker.pkg.dev/PROJECT_ID/trainers/gemma-lora:v1
 ```
 
-**Option 3: KerasNLP (Google's recommended path)**
+The surrounding details cause more delay than the command. Request GPU quota early, since new projects often start with little or none for A100 or H100 capacity. Custom training containers can read Cloud Storage through a `/gcs/` mount; write a checkpoint to a bucket every epoch so a failed or preempted job costs one epoch. Pass the Hugging Face token through Secret Manager, not the image. The image path uses Artifact Registry because the older Container Registry has been deprecated.
+
+Training cost scales with tokens processed: examples times tokens per example times epochs. A synthetic job of 2,000 examples at 300 tokens for 3 epochs is 1.8 million tokens, which a LoRA run on one GPU typically finishes in minutes to hours.
+
+## What usually goes wrong?
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| Validation loss rises after epoch one or two | Overfitting on a small set | Fewer epochs, more data, higher dropout; choose the checkpoint by task metric |
+| Loss spikes, or outputs turn incoherent | Learning rate too high | Halve it and rerun |
+| Tuned model scores the same as the base | Rate too low, loss spread over prompt tokens, or noisy labels | Check completion-only loss, raise the rate, audit labels |
+| Good offline, poor in production | Prompt template or input length differs between training and serving | Reuse one prompt builder; train at serving lengths; log truncation |
+| Test score too good to be true | Near-duplicates or same-thread rows across splits | Re-split by thread; deduplicate fuzzily |
+
+## How do you deploy it, and what does it cost to serve?
+
+Merging the adapter produces a standalone checkpoint that any serving stack can load.
 
 ```python
-import keras_nlp
+import torch
+from peft import PeftModel
+from transformers import AutoModelForCausalLM
 
-model = keras_nlp.models.GemmaCausalLM.from_preset("gemma3_instruct_12b")
-model.backbone.enable_lora(rank=16)
-model.compile(optimizer="adam", loss="sparse_categorical_crossentropy")
-model.fit(train_ds, epochs=3, validation_data=val_ds)
+BASE_ID = "google/gemma-3-4b-it"
+
+# Merge into a bf16 base, not the 4-bit one the adapter trained against.
+base = AutoModelForCausalLM.from_pretrained(BASE_ID, torch_dtype=torch.bfloat16)
+merged = PeftModel.from_pretrained(base, "gemma-lora/adapter").merge_and_unload()
+merged.save_pretrained("gemma-merged")
 ```
 
-KerasNLP works across JAX, TensorFlow, and PyTorch backends. JAX on TPUs is the highest-throughput option for large-scale fine-tuning.
+From there, upload the weights to Cloud Storage, register the model with a serving container (vLLM-based containers are the usual route for LLMs on Vertex AI), and deploy to an endpoint on a GPU machine type. Alternatively, serve the adapter on a shared base, since vLLM can host several LoRA adapters on one replica; check support for the Gemma architecture in the pinned version. Either way, rerun the full evaluation against the live endpoint, because serving-time quantization to FP8 or INT4 cuts cost and can shift outputs.
 
-## Evaluation
+Serving cost is a utilization problem. A dedicated endpoint bills for its replicas while they exist, with or without requests; check whether the current endpoint types can scale to zero. Cost per million tokens is the hourly rate divided by sustained tokens per second times 3,600, scaled by a million. At an invented $4 per hour and 500 tokens per second, that is $2.22 per million tokens at full utilization and $22.22 at 10%. The same replica costs $2,920 over a 730-hour month regardless of traffic. These figures are illustrative, not quotes; the [Vertex AI pricing page](https://cloud.google.com/vertex-ai/pricing) has real rates.
 
-Fine-tuning without evaluation is guesswork. Measure three things:
+Set that against the per-token price of a hosted model that already does the job: break-even volume is the monthly replica cost divided by that price. Low or spiky traffic favors the hosted model; steady volume, data residency, or tight latency control favor self-hosting.
 
-**1. Task-specific metrics.** For classification: accuracy, F1, precision, recall per class. For extraction: exact match, token-level F1. For generation: ROUGE, BERTScore.
+## The short version
 
-```python
-from sklearn.metrics import classification_report
-
-preds = [generate(model, tokenizer, x) for x in test_inputs]
-print(classification_report(test_labels, preds))
-```
-
-**2. LLM-as-judge quality.** For subjective tasks, use a stronger model (Gemini 2.5 Pro) to evaluate output quality on a rubric. This technique is well-established — Zheng et al. (NeurIPS 2023; arXiv:2306.05685) showed that strong LLM judges achieve 80%+ agreement with human evaluators.
-
-**3. Regression detection.** Fine-tuning can cause catastrophic forgetting (McCloskey & Cohen, 1989) — the model gets better at your task but worse at general capabilities. Track perplexity on a general benchmark (MMLU subset, HellaSwag) before and after. If general performance drops more than 5%, you're overfitting.
-
-## Common failure modes
-
-**Overfitting on small datasets.** Symptom: training loss drops to near-zero while eval loss rises after epoch 1. Fix: reduce epochs to 2, increase LoRA dropout to 0.1, add data augmentation (paraphrase examples via Gemini).
-
-**Learning rate too high.** Symptom: loss spikes or oscillates, model outputs become incoherent. For LoRA, start at 1e-4 and reduce if unstable. Full fine-tuning needs 2e-5 or lower.
-
-**Template mismatch.** Symptom: fine-tuned model ignores instructions or produces malformed output. Fix: ensure training data uses the *exact* Gemma chat template including `<start_of_turn>` and `<end_of_turn>` tokens.
-
-**Context length mismatch.** Symptom: degraded quality on long inputs at inference despite good training metrics. Fix: train at the sequence length you'll serve. If your production inputs are 2K tokens, don't train at 512.
-
-## When not to fine-tune
-
-Fine-tuning is the wrong tool when:
-
-- **Prompt engineering suffices.** If few-shot examples in the prompt achieve your quality bar, save the engineering effort. Fine-tuning is an optimization, not a first resort.
-- **Your data changes frequently.** Fine-tuned models are frozen in time. If your categories, labels, or domain knowledge shift monthly, RAG (which updates the knowledge base without retraining) is more maintainable.
-- **You need citations or attribution.** Fine-tuned models internalize knowledge without source tracking. RAG preserves provenance.
-
-## Conclusion
-
-Fine-tuning Gemma 3 is a well-understood workflow with production-grade tooling. QLoRA makes it accessible on consumer GPUs; Vertex AI makes it manageable at scale. The hard parts aren't the framework — they're the dataset curation, the evaluation rigor, and knowing when fine-tuning is the right tool versus prompt engineering or RAG.
-
-Start with 500 curated examples and QLoRA on the 4B model. Validate the approach works for your task. Then scale to 12B with more data if needed. Measure everything.
-
-**Further reading:**
-- Hu et al., "LoRA: Low-Rank Adaptation of Large Language Models" (arXiv:2106.09685)
-- Dettmers et al., "QLoRA: Efficient Finetuning of Quantized LLMs" (arXiv:2305.14314)
-- Gemma Team, "Gemma: Open Models Based on Gemini Research" (arXiv:2403.08295)
-- [Vertex AI Model Garden — Gemma](https://cloud.google.com/vertex-ai/docs/model-garden)
-- [Hugging Face Gemma 3 collection](https://huggingface.co/collections/google/gemma-3)
+Build the prompted baseline first and tune only for failures that survive it. Start with an `-it` checkpoint at the smallest size, LoRA on all linear layers, a learning-rate sweep, and two to three epochs. Split data before anything else, measure with paired intervals on a frozen test set, and evaluate the artifact that ships. A tuned small model also suits the cheap, predictable steps (classifier, router, extractor) inside a larger system, as in [the anatomy of an agentic workflow](/blog/anatomy-of-an-agentic-workflow).
