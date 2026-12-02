@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import MultimodalDemo from "@/app/demos/multimodal/MultimodalDemo";
-import { ANALYZE_MAX_IMAGE_BYTES } from "@/lib/request-body";
+import { ANALYZE_MAX_IMAGE_BYTES, ANALYZE_MAX_PROMPT_CHARS } from "@/lib/request-body";
 
 function imageFile(size: number) {
   const file = new File(["x"], "pic.png", { type: "image/png" });
@@ -32,7 +32,7 @@ describe("MultimodalDemo upload limit", () => {
     await waitFor(() => expect(document.querySelector("img")).not.toBeNull());
   });
 
-  it("shows the size message when the server answers 413", async () => {
+  it("shows an accurate message naming the prompt when the server answers 413", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(() => Promise.resolve(new Response("too large", { status: 413 }))),
@@ -41,6 +41,17 @@ describe("MultimodalDemo upload limit", () => {
     selectImage(imageFile(10));
     fireEvent.click(await screen.findByRole("button", { name: /analyze/i }));
 
-    expect(await screen.findByText("Image must be under 3 MB.")).toBeTruthy();
+    const message = await screen.findByText(/request was too large/i);
+    expect(message.textContent).toMatch(/prompt/i);
+    expect(message.textContent).toMatch(/image/i);
+  });
+
+  it("caps the prompt input at the length the byte budget was derived from", async () => {
+    render(<MultimodalDemo />);
+    selectImage(imageFile(10));
+
+    const prompt = await screen.findByLabelText(/custom prompt/i);
+
+    expect(prompt.getAttribute("maxlength")).toBe(String(ANALYZE_MAX_PROMPT_CHARS));
   });
 });

@@ -4,13 +4,28 @@ export const CHAT_MAX_BODY_BYTES = 64 * 1024;
 /** 4 MiB: fits the base64 data URL of a ~3 MB image, below Vercel's 4.5 MB platform limit. */
 export const ANALYZE_MAX_BODY_BYTES = 4 * 1024 * 1024;
 
+/** Longest custom prompt, in UTF-16 units, the analyze UI accepts (the input's `maxLength`). */
+export const ANALYZE_MAX_PROMPT_CHARS = 1000;
+
+/** Worst-case JSON bytes per UTF-16 unit: a control character escapes to `\u00XX`. */
+const JSON_BYTES_PER_PROMPT_CHAR = 6;
+
+/** Data-URL prefix (with a long MIME type) plus the `{"image":"","prompt":""}` wrapper. */
+const ANALYZE_ENVELOPE_BYTES = 1024;
+
 /**
  * Largest raw image the analyze route can accept: base64 inflates by 4/3, and
- * 1 KiB is reserved for the data-URL prefix, JSON wrapper, and prompt. Pure
- * constants only, so client code can import this module without server code.
+ * the budget first sets aside the longest prompt in its worst JSON encoding
+ * plus the data-URL prefix and JSON wrapper. Pure constants only, so client
+ * code can import this module without server code.
  */
 export const ANALYZE_MAX_IMAGE_BYTES =
-  Math.floor((ANALYZE_MAX_BODY_BYTES - 1024) / 4) * 3;
+  Math.floor(
+    (ANALYZE_MAX_BODY_BYTES -
+      ANALYZE_MAX_PROMPT_CHARS * JSON_BYTES_PER_PROMPT_CHAR -
+      ANALYZE_ENVELOPE_BYTES) /
+      4,
+  ) * 3;
 
 /** Body text of a 413; the AI SDK surfaces it as the chat error message. */
 export const REQUEST_TOO_LARGE_MESSAGE = "Request body too large";

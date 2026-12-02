@@ -3,13 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   ANALYZE_MAX_BODY_BYTES,
   ANALYZE_MAX_IMAGE_BYTES,
+  ANALYZE_MAX_PROMPT_CHARS,
   readJsonBody,
 } from "@/lib/request-body";
 
 describe("ANALYZE_MAX_IMAGE_BYTES", () => {
-  const envelope = (rawBytes: number) =>
+  const envelope = (rawBytes: number, prompt = "", mime = "image/jpeg") =>
     JSON.stringify({
-      image: `data:image/jpeg;base64,${Buffer.alloc(rawBytes).toString("base64")}`,
+      image: `data:${mime};base64,${Buffer.alloc(rawBytes).toString("base64")}`,
+      prompt,
     });
 
   it("is a raw size whose base64 request body still fits the server cap", () => {
@@ -17,9 +19,19 @@ describe("ANALYZE_MAX_IMAGE_BYTES", () => {
     expect(body).toBeLessThanOrEqual(ANALYZE_MAX_BODY_BYTES);
   });
 
+  it("leaves room for the longest prompt in its most expensive JSON encoding", () => {
+    // Control characters escape to six bytes each (\u0001), the worst case per UTF-16 unit.
+    const worstPrompt = "\u0001".repeat(ANALYZE_MAX_PROMPT_CHARS);
+    const longMime = `image/${"x".repeat(100)}`;
+
+    const body = Buffer.byteLength(envelope(ANALYZE_MAX_IMAGE_BYTES, worstPrompt, longMime));
+
+    expect(body).toBeLessThanOrEqual(ANALYZE_MAX_BODY_BYTES);
+  });
+
   it("is far enough below the cap that the base64 overhead is accounted for", () => {
     expect(ANALYZE_MAX_IMAGE_BYTES).toBeLessThan(ANALYZE_MAX_BODY_BYTES * 0.76);
-    const body = Buffer.byteLength(envelope(ANALYZE_MAX_IMAGE_BYTES + 3 * 1024));
+    const body = Buffer.byteLength(envelope(ANALYZE_MAX_IMAGE_BYTES + 12 * 1024));
     expect(body).toBeGreaterThan(ANALYZE_MAX_BODY_BYTES);
   });
 });

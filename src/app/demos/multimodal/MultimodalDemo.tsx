@@ -1,10 +1,14 @@
 "use client";
 
 import { useState, useRef, type ChangeEvent } from "react";
-import { ANALYZE_MAX_IMAGE_BYTES } from "@/lib/request-body";
+import {
+  ANALYZE_MAX_IMAGE_BYTES,
+  ANALYZE_MAX_PROMPT_CHARS,
+} from "@/lib/request-body";
 
 const MAX_IMAGE_MB = Math.round(ANALYZE_MAX_IMAGE_BYTES / (1024 * 1024));
 const TOO_LARGE_TEXT = `Image must be under ${MAX_IMAGE_MB} MB.`;
+const REQUEST_TOO_LARGE_TEXT = `The request was too large. Shorten the prompt or use an image under ${MAX_IMAGE_MB} MB.`;
 
 export default function MultimodalDemo() {
   const [imageData, setImageData] = useState<string | null>(null);
@@ -45,7 +49,7 @@ export default function MultimodalDemo() {
         body: JSON.stringify({ image: imageData, prompt: prompt || undefined }),
       });
 
-      if (res.status === 413) throw new Error(TOO_LARGE_TEXT);
+      if (res.status === 413) throw new Error(REQUEST_TOO_LARGE_TEXT);
       if (!res.ok) {
         throw new Error(`Analysis failed: ${res.statusText}`);
       }
@@ -136,6 +140,7 @@ export default function MultimodalDemo() {
             <input
               id="prompt"
               type="text"
+              maxLength={ANALYZE_MAX_PROMPT_CHARS}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder="e.g., What objects are in this image? Describe the mood."
